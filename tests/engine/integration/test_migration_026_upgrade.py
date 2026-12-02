@@ -227,6 +227,7 @@ def test_the_registry_tables_have_the_planned_columns_and_indexes(upgraded: Data
         "ix_rule_migrations_original": (["original_uid"], False, None),
         "ix_rule_migrations_created": (["created_uid"], False, None),
         "ix_rule_migrations_team": (["team_id"], False, None),
+        "ix_rule_migrations_folder": (["folder_uid"], False, None),
     }
     assert _indexes(upgraded, "rule_migration_seed_scans") == {
         "pk_rule_migration_seed_scans": (["folder_uid"], True, None)
@@ -266,6 +267,15 @@ def test_a_created_rule_has_no_original(upgraded: Database) -> None:
         "WHERE source_id = N'21'"
     )
     assert row == {"original_uid": None, "original_title": None, "created_uid": "copy-1"}
+
+
+def test_a_row_of_the_old_tool_may_have_no_folder(upgraded: Database) -> None:
+    # The old tool's own file allows it, and the import is one transaction.
+    _migration(upgraded, folder_uid=None, source="old tool", source_id="31")
+    upgraded.commit()
+    assert upgraded.query_one(
+        "SELECT folder_uid, created_uid FROM rule_migrations WHERE source_id = N'31'"
+    ) == {"folder_uid": None, "created_uid": "copy-1"}
 
 
 def test_a_source_is_the_icecream_or_the_old_tool(upgraded: Database) -> None:

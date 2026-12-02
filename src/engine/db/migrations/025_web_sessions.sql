@@ -2,9 +2,9 @@
 -- signed in. Revisions 001-024 are unchanged.
 --
 -- id_hash is the SHA-256 of the session id: the id itself is never stored. login, user_id and
--- org_role are what Grafana said about the person at sign-in, teams is the JSON array of the
--- team ids they may see, and last_verified_at is when Grafana last confirmed it. No column
--- can hold a password or a Grafana token.
+-- org_role are what Grafana said about the person at sign-in, teams is a JSON array of the
+-- teams they may see, and last_verified_at is when Grafana last confirmed it. No column can
+-- hold a password or a Grafana token.
 --
 -- None of this reaches the portal: the table is denied to alerts_bi_reader, as migration 023
 -- does for the team tables, and is not named portal_*.

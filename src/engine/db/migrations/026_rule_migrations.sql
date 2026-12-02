@@ -7,8 +7,10 @@
 -- A row records one step, and not every step has every part. original_uid and original_title
 -- are NULL for a rule made from scratch (the old tool's 'create' rows) and for an audit row of
 -- a deleted rule; created_uid and created_title are NULL when the copy is not known;
--- folder_uid and migrated_by are NULL for what the old tool did not record and for a pair found
--- by scanning a folder ('seed'), which nobody migrated. team_id is NULL for the old tool's rows.
+-- migrated_by is NULL for a pair found by scanning a folder ('seed'), which nobody migrated.
+-- folder_uid is NULL-able because the old tool's own file (SQLite) allows it, its contents in
+-- production cannot be checked, and the import of that file is one transaction that a single
+-- row without a folder would fail. team_id is NULL for the old tool's rows.
 --
 -- source says who wrote the row. For a row of the old tool, source_id is its own id for the
 -- row, so importing the old file twice writes each row once: (source, source_id) is unique
@@ -40,6 +42,7 @@ CREATE TABLE rule_migrations (
 CREATE INDEX ix_rule_migrations_original ON rule_migrations (original_uid);
 CREATE INDEX ix_rule_migrations_created ON rule_migrations (created_uid);
 CREATE INDEX ix_rule_migrations_team ON rule_migrations (team_id);
+CREATE INDEX ix_rule_migrations_folder ON rule_migrations (folder_uid);
 CREATE UNIQUE INDEX ux_rule_migrations_source ON rule_migrations (source, source_id)
     WHERE source_id IS NOT NULL;
 
