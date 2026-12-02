@@ -767,7 +767,8 @@ the runs before the failed one stay filled; fix the cause, delete the kept Job a
 
 - Only completed runs are filled. A withdrawn week is filled too, and stays hidden until it is published
   again; a failed run is left alone.
-- A run with no Grafana alert gets no row and is looked at again on every pass; that costs one query.
+- A run with no Grafana alert gets no row, so every pass takes the storage lock for it and reads its
+  findings again; that is brief, but the run is never marked done.
 - A filled row has no cycle count and no active time (both `NULL`), because a stored finding does not
   keep them. A run stored again later replaces its rows with ones that have both.
 - Measured on the disposable test database: 60 completed runs of 400 findings each (21,600 Grafana

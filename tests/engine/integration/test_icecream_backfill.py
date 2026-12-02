@@ -11,7 +11,7 @@ from alerts_bi_operations.review.publication import publish_run, unpublish_run
 from alerts_bi_shared.db.connection import Database, connect
 from src.cli import main
 from src.engine.config import load_config
-from src.engine.db import icecream_models
+from src.engine.db import icecream_models, repositories
 from src.engine.db.icecream_models import (
     COLUMNS,
     backfill_icecream_alerts,
@@ -201,6 +201,36 @@ def test_a_failed_run_keeps_the_runs_before_it_and_a_second_pass_finishes(
     monkeypatch.undo()
     assert backfill_icecream_alerts(db) == 1
     assert len(_rows(db, second)) == 1
+
+
+def test_a_run_stored_while_the_backfill_waits_for_the_lock_keeps_its_own_rows(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stored, past = RUN_A, RUN_B
+    _past_run(db, stored, [_finding(stored, "x")])
+    _past_run(db, past, [_finding(past, "y")])
+    lock = repositories._lock_persistence
+    again = {"done": False}
+
+    def store_first_then_lock(database: Database) -> None:
+        # What a worker does while the backfill waits for the lock: it stores the run again, with
+        # its own rows (cycles included), before the backfill gets the lock.
+        if not again["done"]:
+            again["done"] = True
+            persist_run(
+                database,
+                PersistencePayload(run=sample_run(run_id=stored), findings=[_finding(stored, "x")]),
+            )
+        lock(database)
+
+    monkeypatch.setattr(repositories, "_lock_persistence", store_first_then_lock)
+
+    # The backfill had named the stored run as due, saw its rows under the lock and left it alone.
+    assert backfill_icecream_alerts(db) == 1
+    assert [(r["key_field"], r["cycles"], r["active_seconds"]) for r in _rows(db, stored)] == [
+        ("x", 2, 3600)
+    ]
+    assert [(r["key_field"], r["cycles"]) for r in _rows(db, past)] == [("y", None)]
 
 
 def test_the_command_fills_the_past_and_says_what_it_did(
