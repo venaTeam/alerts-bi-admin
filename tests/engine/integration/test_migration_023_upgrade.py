@@ -160,13 +160,14 @@ def test_an_empty_display_name_is_refused(upgraded: Database) -> None:
 
 @pytest.mark.parametrize("schema", ["v1", "v2"])
 def test_an_empty_operator_is_refused(upgraded: Database, schema: str) -> None:
-    _team(upgraded, "blank-op", "blank-op")
+    team = f"blank-op-{schema}"
+    _team(upgraded, team, team)
     upgraded.commit()  # so the refusal below is the CHECK, not the foreign key
     with pytest.raises(IntegrityError, match="ck_team_operators_operator"):
         upgraded.execute(
             "INSERT INTO team_operators (team_id, [schema], position, operator) "
-            "VALUES (N'blank-op', :schema, 0, N'')",
-            {"schema": schema},
+            "VALUES (:team, :schema, 0, N'')",
+            {"team": team, "schema": schema},
         )
     upgraded.rollback()
 
