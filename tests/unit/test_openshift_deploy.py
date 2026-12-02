@@ -241,6 +241,22 @@ def test_the_logging_template_and_its_values_example_agree() -> None:
     assert re.findall(r"^\s*image: (.+)$", objects, flags=re.MULTILINE) == ['"${LOGS_IMAGE}"']
 
 
+def test_the_buffer_volume_has_room_for_every_output_at_its_limit() -> None:
+    # Each [OUTPUT] may keep LOGS_BUFFER_LIMIT on the volume, so a new stream needs more volume.
+    _, parameters = _template("logging.yaml")
+
+    def size(name: str) -> int:
+        match = re.fullmatch(r"(\d+)([MG])i?", _default(parameters[name]))
+        assert match, name
+        return int(match[1]) * {"M": 1024**2, "G": 1024**3}[match[2]]
+
+    outputs = len([s for s in _fluent_bit_sections() if s["_section"] == "OUTPUT"])
+    assert size("LOGS_BUFFER_VOLUME") > outputs * size("LOGS_BUFFER_LIMIT")
+    rule = {3: "three", 4: "four"}[outputs]
+    assert f"at least {rule} times" in parameters["LOGS_BUFFER_VOLUME"]["description"]
+    assert f"at least {rule} times" in (DEPLOY / "logging-values.env.example").read_text("utf-8")
+
+
 def test_the_collector_reads_only_documented_objects_and_settings() -> None:
     objects, _ = _template("logging.yaml")
     referenced = set(_OBJECT_REFERENCE.findall(objects))

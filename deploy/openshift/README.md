@@ -767,7 +767,7 @@ Never downgrade, stamp, edit or reset migrations, and never delete data to make 
 | Pods rejected: `must specify limits.cpu` | The project's quota needs CPU limits. Stop and ask the project owner for a LimitRange with default CPU limits |
 | `admin_job` prints `FAILED` during a long migration | The log stream ended before the Job did. `oc get job <name> -n "$NS"` shows whether it still runs; follow it again with `oc logs -n "$NS" -f job/<name>` |
 | Weekly Job failed | `oc logs job/<name> -n "$NS"` and `weekly-status`. Held or failed weeks fail the Job on purpose; the next run retries due weeks |
-| Collector log `[error] [output:es...] HTTP status=401` or `403`, or `"status":403` with `security_exception` | The account in `alerts-bi-logs-es` is wrong or may not write the data streams `<prefix>-runs`, `<prefix>-admin` and `<prefix>-portal` (section 15; grants on `<prefix>-runs-*` and the like do not cover them): fill `logs-es.env` again from the example and repeat 15.3, which restarts the collector |
+| Collector log `[error] [output:es...] HTTP status=401` or `403`, or `"status":403` with `security_exception` | The account in `alerts-bi-logs-es` is wrong or may not write the data streams `<prefix>-runs`, `<prefix>-admin`, `<prefix>-portal` and `<prefix>-icecream` (section 15; grants on `<prefix>-runs-*` and the like do not cover them): fill `logs-es.env` again from the example and repeat 15.3, which restarts the collector |
 | Collector log `[error] [tls]` or certificate errors | Set `LOGS_ES_TLS` to match the endpoint; for a private CA add it to `alerts-bi-ca-bundle` and set `LOGS_ES_CA_FILE` (15.2), then repeat 15.2's render and 15.3, which restarts the collector |
 | Collector log repeats `[engine] failed to flush chunk ... retry in N seconds` with no `HTTP status` error | The cluster cannot reach `LOGS_ES_HOST:LOGS_ES_PORT`; records wait on the buffer volume and are sent when it can, for up to `LOGS_RETRY_LIMIT` tries (about eight hours by default) |
 | Collector log `"status":400` with `document_parsing_exception` or `mapper_parsing_exception` | Elasticsearch refuses those records' field types, usually because a data stream's index template declares a field differently from the documents in 15.6. The rest of the chunk is written; the refused records are dropped after `LOGS_RETRY_LIMIT` tries. Ask the Elasticsearch owner to align the template's mappings. `data stream timestamp field [@timestamp] is missing` means a record without `@timestamp`; the applications and 15.4's check always send one, so it came from another sender |
@@ -794,17 +794,18 @@ Never downgrade, stamp, edit or reset migrations, and never delete data to make 
 
 Design "Log shipping to Elasticsearch". One Fluent Bit pod, `alerts-bi-logs`, receives every
 log record of the console, run worker, weekly CronJob, admin Jobs and the portal, and writes
-them to an Elasticsearch you name, into three data streams:
+them to an Elasticsearch you name, into four data streams:
 
 | Data stream | Holds |
 |---|---|
 | `<prefix>-runs` | Everything a run does: the worker and weekly job, analysis, model groups with their alerts, persistence, weekly outcomes |
 | `<prefix>-admin` | The console (requests, submissions, publications, withdrawals, deletions, decisions, refusals), migrations and other commands |
 | `<prefix>-portal` | The portal |
+| `<prefix>-icecream` | The Icecream backend. No pod writes it yet: the NetworkPolicy in 15.3 admits only the console, jobs and the portal until Icecream is deployed |
 
 `<prefix>` is `LOGS_INDEX_PREFIX` (default `alerts-bi`). The collector writes each record to
 its stream's name, with `create` operations, and every record carries the `@timestamp` a data
-stream requires. The Elasticsearch owner defines the three data streams before the collector
+stream requires. The Elasticsearch owner defines the four data streams before the collector
 first writes: an index template that sets `data_stream` and whose `index_patterns` is exactly
 each name (`<prefix>-runs`, not a wildcard such as `<prefix>-runs*`, which would also match the
 daily names and, after a rollback to them (15.8), make one data stream per day), with the
@@ -822,15 +823,15 @@ with 15.8.
 ```text
 admin pod (admin, run-worker) ─┐
 alerts-bi-weekly / admin Jobs ─┼─ POST JSON ──> Service alerts-bi-logs:9880 ──> alerts-bi-logs ──> Elasticsearch
-alerts-bi-portal ──────────────┘   /runs /admin /portal                    buffer volume       (LOGS_ES_HOST)
+alerts-bi-portal ──────────────┘   /runs /admin /portal /icecream          buffer volume       (LOGS_ES_HOST)
 ```
 
 You need, from the Elasticsearch owner: its host name and port, whether it is HTTPS, the CA
-that signed its certificate when that CA is private, confirmation that the three data streams'
+that signed its certificate when that CA is private, confirmation that the four data streams'
 index templates exist, and an account allowed to write to the data streams `<prefix>-runs`,
-`<prefix>-admin` and `<prefix>-portal` (`create_doc` and `auto_configure` on those names;
-`auto_configure` lets the first write create a data stream from its template and add new fields
-to its mapping). The cluster must reach that host and port.
+`<prefix>-admin`, `<prefix>-portal` and `<prefix>-icecream` (`create_doc` and `auto_configure`
+on those names; `auto_configure` lets the first write create a data stream from its template and
+add new fields to its mapping). The cluster must reach that host and port.
 
 ### 15.1 Image
 
@@ -901,9 +902,9 @@ sleep 10
 oc exec -n "$NS" deploy/alerts-bi-admin -c admin -- python -c 'import json,urllib.request as u; m=json.load(u.urlopen("http://alerts-bi-logs:2020/api/v1/metrics", timeout=5)); print({k: {f: v[f] for f in ("proc_records","errors","retries_failed")} for k, v in m["output"].items()})'
 ```
 
-Expect `201`, then three outputs (`es.0` runs, `es.1` admin, `es.2` portal) with `errors: 0` and
-`retries_failed: 0`, and `proc_records` of at least 1 for `es.1`. A growing `errors` count means
-Elasticsearch refuses the records: `oc logs deployment/alerts-bi-logs -n "$NS"` names the reason
+Expect `201`, then four outputs (`es.0` runs, `es.1` admin, `es.2` portal, `es.3` icecream) with
+`errors: 0` and `retries_failed: 0`, and `proc_records` of at least 1 for `es.1`. A growing
+`errors` count means Elasticsearch refuses the records: `oc logs deployment/alerts-bi-logs -n "$NS"` names the reason
 (section 13). The record is now in the data stream `<prefix>-admin` with `event: log.check`.
 Ask the Elasticsearch owner to confirm, in Kibana Dev Tools or with any client, that
 `GET _data_stream/<prefix>-admin` returns that data stream with a `.ds-<prefix>-admin-...`
@@ -980,10 +981,10 @@ A collector deployed before the data streams wrote the daily indices
 its configuration changes: the Template, the Secret, `LOG_FORWARD_URL` and the applications stay
 as they are, and no application restarts.
 
-1. Have the Elasticsearch owner create the three data streams' index templates (section 15) and
+1. Have the Elasticsearch owner create the four data streams' index templates (section 15) and
    grant the account in `alerts-bi-logs-es` `create_doc` and `auto_configure` on
-   `<prefix>-runs`, `<prefix>-admin` and `<prefix>-portal`. Its old grants on `<prefix>-runs-*`
-   and the like do not cover those names. Until both are done the collector would get `403`, or
+   `<prefix>-runs`, `<prefix>-admin`, `<prefix>-portal` and `<prefix>-icecream`. Its old grants
+   on `<prefix>-runs-*` and the like do not cover those names. Until both are done the collector would get `403`, or
    create plain indices.
 2. While Elasticsearch is reachable, so little waits on the buffer volume (the collector's log
    of the last minutes shows no `failed to flush chunk`), install the new configuration from an

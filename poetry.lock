@@ -22,7 +22,7 @@ tz = ["tzdata"]
 
 [[package]]
 name = "alerts-bi-operations"
-version = "0.2.9"
+version = "0.2.10"
 description = "Alerts BI registry validation, operator actions and SQL-only reports"
 optional = false
 python-versions = ">=3.12"
@@ -1815,4 +1815,4 @@ standard = ["httptools (>=0.8.0)", "python-dotenv (>=0.13)", "pyyaml (>=5.1)", "
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.12"
-content-hash = "1bbfdf347b93d0fc552b56e920af5a145bcabad16d3c62462019517320467c84"
+content-hash = "f50e5232d9f74c0b749bc32e23db959bc50822d0daa609a53da93604119f28f2"
