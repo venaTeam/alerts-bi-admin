@@ -5,8 +5,10 @@ Tables are migration 023. ``[schema]`` is bracketed because SCHEMA is a T-SQL re
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from datetime import UTC, datetime
+from typing import Any
 
 from alerts_bi_operations.registry import (
     LoadedRegistry,
@@ -19,6 +21,7 @@ from alerts_bi_shared.hashing import compact_json
 
 __all__ = [
     "TeamNameClash",
+    "TeamNotStorable",
     "TeamsAlreadyImported",
     "TeamsImportRefused",
     "import_registry",
@@ -42,6 +45,19 @@ class TeamNameClash(TeamsImportRefused):
         super().__init__(f"team names clash when case and surrounding spaces are ignored: {listed}")
 
 
+class TeamNotStorable(TeamsImportRefused):
+    """The tables would read a team back different from its file entry."""
+
+    def __init__(self, problems: dict[str, tuple[str, ...]]) -> None:
+        self.problems = problems
+        listed = "; ".join(f'"{team}" ({", ".join(keys)})' for team, keys in problems.items())
+        super().__init__(
+            f"the tables would read these teams back different from the file: {listed}. "
+            "Weekly review off is a missing weekly_review, planning needs "
+            "v1_rule_effort_days, and effort days are written without a trailing .0"
+        )
+
+
 def load_registry_from_db(db: Database) -> LoadedRegistry:
     return registry_from_rows(
         db.query(
@@ -58,28 +74,45 @@ def load_registry_from_db(db: Database) -> LoadedRegistry:
     )
 
 
+def _canonical(value: Any) -> str:
+    """The text ``LoadedRegistry.entry_sha256`` hashes, so equal text is an equal hash."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _differing_keys(file_entry: dict[str, Any], rebuilt: dict[str, Any]) -> tuple[str, ...]:
+    return tuple(
+        sorted(
+            key
+            for key in file_entry.keys() | rebuilt.keys()
+            if (key in file_entry, _canonical(file_entry.get(key)))
+            != (key in rebuilt, _canonical(rebuilt.get(key)))
+        )
+    )
+
+
 def import_registry(db: Database, loaded: LoadedRegistry, *, actor: str) -> int:
     """Write every team of the file into SQL, once. All or nothing; returns the team count."""
-    # Computed here, not left to the column's collation: the check must not depend on it.
-    by_key: dict[str, list[str]] = defaultdict(list)
-    for team in loaded.teams:
-        by_key[team.display_name.strip().lower()].append(team.display_name)
-    clashes = tuple(name for names in by_key.values() if len(names) > 1 for name in names)
-
     now = datetime.now(UTC).replace(tzinfo=None)
-    teams, operators, changes = [], [], []
+    teams: list[dict[str, Any]] = []
+    operators: list[dict[str, Any]] = []
+    changes: list[dict[str, Any]] = []
     for team in loaded.teams:
         document = entry_document(team)
         teams.append(
             {
                 "team_id": team.team_id,
                 "display_name": team.display_name,
+                # Computed here, not left to the column's collation: the clash check must not
+                # depend on it.
                 "name_key": team.display_name.strip().lower(),
                 "weekly_enabled": team.weekly_review,
-                "days": team.v1_rule_effort_days,
-                "panels": compact_json(document.get("panels", [])),
-                "now": now,
-                "actor": actor,
+                "v1_rule_effort_days": team.v1_rule_effort_days,
+                # The column is NOT NULL: JSON null stands for a file entry with no panels.
+                "panels": compact_json(document["panels"]) if "panels" in document else "null",
+                "version": 1,
+                "created_at": None,
+                "updated_at": now,
+                "updated_by": actor,
             }
         )
         for schema, names in (("v1", team.v1_operators), ("v2", team.v2_operators)):
@@ -100,13 +133,29 @@ def import_registry(db: Database, loaded: LoadedRegistry, *, actor: str) -> int:
         row = db.query_one("SELECT COUNT(*) AS n FROM teams")
         if row is not None and row["n"]:
             raise TeamsAlreadyImported
-        if clashes:
+        by_key: dict[str, list[str]] = defaultdict(list)
+        for team_row in teams:
+            by_key[team_row["name_key"]].append(team_row["display_name"])
+        if clashes := tuple(n for names in by_key.values() if len(names) > 1 for n in names):
             raise TeamNameClash(clashes)
+        # Rebuild from exactly the rows about to be written: an entry the tables cannot hold
+        # as spelled would change on its first read, and a second import is refused.
+        rebuilt = {
+            team.team_id: entry_document(team)
+            for team in registry_from_rows(teams, operators, []).teams
+        }
+        problems = {
+            team.team_id: keys
+            for team in loaded.teams
+            if (keys := _differing_keys(entry_document(team), rebuilt.get(team.team_id, {})))
+        }
+        if problems:
+            raise TeamNotStorable(problems)
         db.execute_many(
             "INSERT INTO teams (team_id, display_name, name_key, weekly_enabled, "
             "v1_rule_effort_days, panels, version, created_at, updated_at, updated_by) VALUES "
-            "(:team_id, :display_name, :name_key, :weekly_enabled, :days, :panels, 1, NULL, "
-            ":now, :actor)",
+            "(:team_id, :display_name, :name_key, :weekly_enabled, :v1_rule_effort_days, "
+            ":panels, :version, :created_at, :updated_at, :updated_by)",
             teams,
         )
         db.execute_many(

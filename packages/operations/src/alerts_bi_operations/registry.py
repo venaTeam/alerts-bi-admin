@@ -22,6 +22,7 @@ from alerts_bi_shared.hashing import sha256_text
 from jsonschema import Draft202012Validator
 
 __all__ = [
+    "DB_REGISTRY_VERSION",
     "DEFAULT_REGISTRY_PATH",
     "SCHEMA_PATH",
     "LoadedRegistry",
@@ -291,6 +292,13 @@ def registry_from_rows(
     cannot be queried), though it is still validated. ``folders`` belong to no field of the
     file's entry and are not carried.
 
+    The columns hold only some spellings. Weekly review off is a missing ``weekly_review``
+    (the file's usual spelling, and the schema's "absent means false"), so an explicit
+    ``{"enabled": false}`` is not rebuilt. ``panels`` is the JSON text of the file's array;
+    ``[]`` is an empty list, and JSON ``null`` (the column is NOT NULL) or None is a missing
+    key. A NULL effort is a missing ``planning``. The import checks, before it writes, that
+    every team rebuilds equal to its file entry.
+
     The pinned file schema has no ``v2_operators``, so the schema check runs on the
     file-shaped entries and the entries themselves keep the list.
     """
@@ -314,8 +322,8 @@ def registry_from_rows(
         }
         if len(v2) > 1:
             entry["v2_operators"] = v2
-        panels = json.loads(row["panels"])
-        if panels:
+        panels = None if row["panels"] is None else json.loads(row["panels"])
+        if panels is not None:
             entry["panels"] = panels
         days = row["v1_rule_effort_days"]
         if days is not None:

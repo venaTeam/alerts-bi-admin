@@ -20,10 +20,12 @@ from src.engine.config import load_config
 from src.engine.db.migrate import reset_test_database
 from src.engine.db.teams import (
     TeamNameClash,
+    TeamNotStorable,
     TeamsAlreadyImported,
     import_registry,
     load_registry_from_db,
 )
+from src.summary import measurement_basis
 
 pytestmark = pytest.mark.integration
 
@@ -77,6 +79,22 @@ def _file_with_kafka_teams(source: Path, target: Path) -> Path:
     return target
 
 
+def _file(target: Path, *teams: dict[str, Any]) -> Path:
+    document = {"registry_version": "x", "teams": list(teams)}
+    target.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+    return target
+
+
+def _team(team_id: str, **fields: Any) -> dict[str, Any]:
+    return {
+        "team_id": team_id,
+        "display_name": f"Team {team_id}",
+        "v1_operators": [team_id],
+        "v2_operator": None,
+        **fields,
+    }
+
+
 def _hash_of(entry: dict[str, Any]) -> str:
     text = json.dumps(entry, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -111,6 +129,8 @@ def test_db_entry_equals_file_entry(db: Database, source: Path, tmp_path: Path) 
         loaded = next(t for t in from_db.teams if t.team_id == team.team_id)
         assert loaded.raw == team.raw
         assert from_db.entry_sha256(team.team_id) == _hash_of(team.raw)
+        # The stored snapshot is text, and its key order is the file's.
+        assert snapshot_team_entry(loaded) == snapshot_team_entry(team)
         assert loaded.v1_operators == team.v1_operators
         assert loaded.v2_operator == team.v2_operator
         assert loaded.weekly_review == team.weekly_review
@@ -222,6 +242,76 @@ def test_a_failed_import_writes_nothing(db: Database) -> None:
     _nothing_written(db)
 
 
+def test_a_weekly_disabled_team_rebuilds_equal_and_stays_out_of_weekly(
+    db: Database, tmp_path: Path
+) -> None:
+    from_file = load_registry(
+        _file(tmp_path / "t.json", _team("off"), _team("on", weekly_review={"enabled": True}))
+    )
+    import_registry(db, from_file, actor="import")
+
+    from_db = load_registry_from_db(db)
+
+    for team in from_file.teams:
+        assert from_db.entry_sha256(team.team_id) == from_file.entry_sha256(team.team_id)
+        assert next(t for t in from_db.teams if t.team_id == team.team_id).raw == team.raw
+    assert [t.team_id for t in from_db.teams if t.weekly_review] == ["on"]
+
+
+def test_empty_panels_and_absent_panels_each_keep_their_measurement_basis(
+    db: Database, tmp_path: Path
+) -> None:
+    panel = {
+        "panel_id": "p",
+        "schema": "v1",
+        "sql": "SELECT 1",
+        "variables": [{"name": "x", "type": "constant", "value": "1"}],
+    }
+    from_file = load_registry(
+        _file(
+            tmp_path / "t.json",
+            _team("empty", panels=[]),
+            _team("absent"),
+            _team("some", panels=[panel]),
+        )
+    )
+    import_registry(db, from_file, actor="import")
+
+    from_db = load_registry_from_db(db)
+
+    bases = {}
+    for team in from_file.teams:
+        back = next(t for t in from_db.teams if t.team_id == team.team_id)
+        assert back.raw == team.raw
+        assert from_db.entry_sha256(team.team_id) == from_file.entry_sha256(team.team_id)
+        bases[team.team_id] = measurement_basis(snapshot_team_entry(back))
+        assert bases[team.team_id] == measurement_basis(snapshot_team_entry(team))
+    assert bases["empty"][1] == "[]" and bases["absent"][1] is None
+    assert bases["some"][1] == json.dumps([panel], separators=(",", ":"))
+
+
+@pytest.mark.parametrize(
+    ("fields", "key"),
+    [
+        ({"planning": {}}, "planning"),
+        ({"planning": {"v1_rule_effort_days": 3.0}}, "planning"),
+        ({"weekly_review": {"enabled": False}}, "weekly_review"),
+    ],
+    ids=["empty planning", "effort written 3.0", "weekly review written off"],
+)
+def test_import_refuses_what_the_tables_would_read_back_changed(
+    db: Database, tmp_path: Path, fields: dict[str, Any], key: str
+) -> None:
+    loaded = load_registry(_file(tmp_path / "t.json", _team("fine"), _team("odd", **fields)))
+
+    with pytest.raises(TeamNotStorable) as refused:
+        import_registry(db, loaded, actor="import")
+
+    assert refused.value.problems == {"odd": (key,)}
+    assert f'"odd" ({key})' in str(refused.value) and '"fine"' not in str(refused.value)
+    _nothing_written(db)
+
+
 def test_empty_tables_read_as_an_empty_registry(db: Database) -> None:
     assert load_registry_from_db(db).teams == ()
 
@@ -240,3 +330,16 @@ def test_cli_teams_import(
     output = capsys.readouterr()
     assert "already" in output.err and not output.out
     assert _count(db, "teams") == expected
+
+
+def test_cli_teams_import_names_the_team_it_cannot_store(
+    database: str, db: Database, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _file(tmp_path / "teams.json", _team("odd", planning={}))
+
+    assert main(["teams", "import", "--registry", str(path), "--database", database]) == 1
+
+    output = capsys.readouterr()
+    assert "not imported: " in output.err and '"odd" (planning)' in output.err
+    assert not output.out
+    _nothing_written(db)

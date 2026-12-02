@@ -32,7 +32,7 @@ def team_row(team_id: str = "team-a", **overrides: Any) -> dict[str, Any]:
         "name_key": team_id,
         "weekly_enabled": False,
         "v1_rule_effort_days": None,
-        "panels": "[]",
+        "panels": "null",
         "version": 1,
         "created_at": None,
         "updated_at": NOW,
@@ -204,3 +204,13 @@ def test_the_snapshot_of_a_one_operator_team_is_the_files_text() -> None:
     assert snapshot_team_entry(team) == (
         '{"team_id":"team-a","display_name":"Team-A","v1_operators":["op-a"],"v2_operator":null}'
     )
+
+
+def test_panels_null_or_none_is_a_missing_key_and_an_empty_list_is_kept() -> None:
+    def panels_of(value: str | None) -> dict[str, Any]:
+        raw = one(panels=value).teams[0].raw
+        assert raw is not None
+        return raw
+
+    assert "panels" not in panels_of("null") and "panels" not in panels_of(None)
+    assert panels_of("[]")["panels"] == []
