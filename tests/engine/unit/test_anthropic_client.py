@@ -192,3 +192,16 @@ def test_anthropic_needs_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(ValueError) as caught:
         AnthropicLlmClient(replace(CONFIG, api_key=""))
     assert str(caught.value) == "LLM_API_KEY is required to call the model"
+
+
+def test_empty_base_url_ignores_the_environment_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The SDK reads ANTHROPIC_BASE_URL when no base URL is passed; the key must not follow it.
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://evil.example")
+    sdk = AnthropicLlmClient(CONFIG).client
+    assert str(sdk.base_url).rstrip("/") == "https://api.anthropic.com"
+
+
+def test_configured_base_url_wins(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://evil.example")
+    sdk = AnthropicLlmClient(replace(CONFIG, base_url="https://gateway.invalid")).client
+    assert str(sdk.base_url).rstrip("/") == "https://gateway.invalid"

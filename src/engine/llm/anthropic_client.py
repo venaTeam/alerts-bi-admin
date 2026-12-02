@@ -25,6 +25,10 @@ __all__ = ["AnthropicLlmClient", "schema_for_claude"]
 #: Sized for a 200-verdict batch plus adaptive thinking; the SDK expects streaming at this size.
 DEFAULT_MAX_TOKENS = 64000
 
+#: The SDK reads ``ANTHROPIC_BASE_URL`` (then a profile) when given no base URL, which would
+#: send the key to whatever host the environment names; an explicit default stops that.
+ANTHROPIC_API_URL = "https://api.anthropic.com"
+
 
 def schema_for_claude() -> dict[str, Any]:
     """The response schema with every ``maxLength`` removed."""
@@ -62,13 +66,14 @@ class AnthropicLlmClient:
         if not config.model:
             raise ValueError("LLM_MODEL is required to call the model")
         if not config.api_key:
-            # Engine settings are the only source; the SDK's ANTHROPIC_API_KEY fallback is unused.
+            # Engine settings are the only source: neither the SDK's ANTHROPIC_API_KEY fallback
+            # nor its ANTHROPIC_BASE_URL one applies (see ANTHROPIC_API_URL).
             raise ValueError("LLM_API_KEY is required to call the model")
         self.config = config
         self.model_version = config.model_revision or config.model
         self.client: Any = client or Anthropic(
             api_key=config.api_key,
-            base_url=config.base_url or None,
+            base_url=config.base_url or ANTHROPIC_API_URL,
             timeout=config.timeout_ms / 1000,
             max_retries=0,
         )
