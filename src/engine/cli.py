@@ -50,7 +50,7 @@ def add_commands(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]
     run.add_argument("--team", required=True, help="registry team_id; never defaults")
     run.add_argument("--run-at", help="Monday 00:00 UTC; defaults to the latest completed Monday")
     run.add_argument("--out", help="also export the three CSVs to this directory")
-    run.add_argument("--registry", help="registry path; default config/teams.json")
+    run.add_argument("--registry", help="registry file instead of the teams in SQL")
     run.add_argument("--database", help="target database; default SQL_DATABASE")
     llm = run.add_mutually_exclusive_group()
     llm.add_argument(
@@ -108,7 +108,7 @@ def add_commands(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]
         "--dry-run", action="store_true", help="show the due weeks without running anything"
     )
     weekly.add_argument("--out", help="also export each week's CSVs under this directory")
-    weekly.add_argument("--registry", help="registry path; default config/teams.json")
+    weekly.add_argument("--registry", help="registry file instead of the teams in SQL")
     weekly.add_argument("--database", help="target database; default SQL_DATABASE")
     weekly_llm = weekly.add_mutually_exclusive_group()
     weekly_llm.add_argument(
@@ -123,7 +123,7 @@ def add_commands(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]
     weekly_status = subparsers.add_parser(
         "weekly-status", help="each enrolled team's latest published week and schedule outcome"
     )
-    weekly_status.add_argument("--registry", help="registry path; default config/teams.json")
+    weekly_status.add_argument("--registry", help="registry file instead of the teams in SQL")
     weekly_status.add_argument("--database", help="target database; default SQL_DATABASE")
 
     verify = subparsers.add_parser(
@@ -375,12 +375,12 @@ def _command_weekly(args: argparse.Namespace, config: AppConfig) -> int:
 def _command_weekly_status(args: argparse.Namespace, config: AppConfig) -> int:
     from .weekly.runner import enrolled_teams, next_due
 
-    teams = enrolled_teams(args.registry or read_str("ADMIN_REGISTRY_PATH") or None)
-    if not teams:
-        sys.stdout.write("no team is enrolled for the weekly review\n")
-        return 0
     now = datetime.now(UTC)
     with connect(config.sql, _target_database(args, config)) as db:
+        teams = enrolled_teams(db, args.registry or read_str("ADMIN_REGISTRY_PATH") or None)
+        if not teams:
+            sys.stdout.write("no team is enrolled for the weekly review\n")
+            return 0
         for team in teams:
             latest = db.query_one(
                 "SELECT MAX(window_end) AS latest FROM review_publications "

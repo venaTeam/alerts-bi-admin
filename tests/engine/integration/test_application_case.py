@@ -87,14 +87,14 @@ def db() -> Iterator[Database]:
 
 
 def _registry(tmp_path: Path, version: str) -> str:
-    # The registry version is part of run_id, so each test owns its run.
+    # The team's entry is part of run_id, so the version in its name gives each test its run.
     document = {
         "registry_version": version,
         "effective_date": "2026-10-18",
         "teams": [
             {
                 "team_id": "case-team",
-                "display_name": "Case Team",
+                "display_name": f"Case Team {version}",
                 "v1_operators": ["team-op"],
                 "v2_operator": "team-op-v2",
             }

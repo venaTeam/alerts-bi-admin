@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import pytest
+from alerts_bi_operations.registry import DEFAULT_REGISTRY_PATH
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from src.app import build_admin
@@ -14,6 +15,9 @@ from src.engine.api.schemas import RunRequest
 from src.engine.cli import _command_run
 from src.engine.config import load_config as runtime_config
 from src.engine.weekly.plan import latest_week_end
+
+#: No SQL in unit tests: the console reads the packaged registry file.
+REGISTRY = str(DEFAULT_REGISTRY_PATH)
 
 
 @pytest.mark.parametrize(
@@ -37,7 +41,9 @@ def test_monday_dates_and_equivalent_instants_are_accepted(value: str) -> None:
 
 
 def test_form_and_json_reject_tampered_window_before_running() -> None:
-    client = TestClient(build_admin(AdminSettings(load_config(), "unused", "s" * 40)))
+    client = TestClient(
+        build_admin(AdminSettings(load_config(), "unused", "s" * 40, registry_path=REGISTRY))
+    )
     token = client.get("/csrf").json()["token"]
     response = client.post(
         "/teams/checkout-api/trigger",

@@ -159,6 +159,14 @@ def test_the_console_has_no_login_proxy_or_client_allowlist() -> None:
     assert "tls: {termination: edge, insecureEdgeTerminationPolicy: Redirect}" in objects
 
 
+def test_admin_starts_without_configmap() -> None:
+    # The console, worker and weekly job read teams from SQL; only admin-job.yaml mounts the
+    # file, for `teams import`.
+    objects, _ = _template("admin.yaml")
+    for absent in ("alerts-bi-registry", "--registry", "ADMIN_REGISTRY_PATH", "name: registry"):
+        assert absent not in objects, absent
+
+
 def test_the_init_container_runs_the_integration_tested_setup_command() -> None:
     objects, _ = _template("admin.yaml")
     commands = re.findall(r"- '(exec alerts-bi-admin db setup[^\n]+)'", objects)

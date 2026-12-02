@@ -58,7 +58,7 @@ def test_a_failed_request_re_enables_the_button_instead_of_hanging_on_running() 
 def test_the_submit_handler_reports_into_a_slot_the_page_actually_has() -> None:
     assert "getElementById('failure')" in SUBMIT_SCRIPT
     page = index_page(
-        [TeamOut(team_id="t", display_name="T", v1_operators=["o"], v2_operator=None, panels=0)]
+        [TeamOut(team_id="t", display_name="T", v1_operators=["o"], v2_operators=[], panels=0)]
     )
     assert 'id="failure"' in page
 
@@ -70,7 +70,7 @@ def test_every_registered_team_reaches_the_dropdown() -> None:
             team_id=f"team-{i}",
             display_name=f"Team {i}",
             v1_operators=[f"op-{i}"],
-            v2_operator=None,
+            v2_operators=[],
             panels=0,
         )
         for i in range(11)
@@ -103,6 +103,13 @@ def test_the_button_is_restored_on_every_path() -> None:
 def test_the_page_provides_the_result_slot_the_handler_writes_into() -> None:
     assert "getElementById('result')" in SUBMIT_SCRIPT
     page = index_page(
-        [TeamOut(team_id="t", display_name="T", v1_operators=["o"], v2_operator=None, panels=0)]
+        [TeamOut(team_id="t", display_name="T", v1_operators=["o"], v2_operators=[], panels=0)]
     )
     assert 'id="result"' in page
+
+
+def test_the_team_table_shows_every_v2_operator() -> None:
+    team = TeamOut(
+        team_id="t", display_name="T", v1_operators=[], v2_operators=["a", "b"], panels=0
+    )
+    assert "<td>a, b</td>" in index_page([team])

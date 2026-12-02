@@ -24,6 +24,7 @@ from src.engine.db.repositories import PersistencePayload, persist_run
 from src.engine.weekly.runner import WeeklyBusy, schedule_lock
 
 from tests.helpers.sql import sample_run
+from tests.helpers.teams import import_teams
 
 pytestmark = pytest.mark.integration
 CONFIG = load_config()
@@ -42,6 +43,7 @@ def settings() -> AdminSettings:
     except Exception as exc:
         pytest.skip(f"Local SQL Server unavailable: {exc}")
     reset_test_database(CONFIG.sql, DB)
+    import_teams(CONFIG.sql, DB)
     return AdminSettings(AdminConfig(CONFIG.sql), DB, "p" * 40)
 
 

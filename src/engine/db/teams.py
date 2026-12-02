@@ -13,6 +13,7 @@ from typing import Any
 from alerts_bi_operations.registry import (
     LoadedRegistry,
     entry_document,
+    load_registry,
     registry_from_rows,
     snapshot_team_entry,
 )
@@ -26,6 +27,7 @@ __all__ = [
     "TeamsImportRefused",
     "import_registry",
     "load_registry_from_db",
+    "load_team_registry",
 ]
 
 
@@ -72,6 +74,11 @@ def load_registry_from_db(db: Database) -> LoadedRegistry:
             "SELECT team_id, position, folder_uid, url FROM team_folders ORDER BY team_id, position"
         ),
     )
+
+
+def load_team_registry(db: Database, path: str | None) -> LoadedRegistry:
+    """The file at ``path`` when one is named (``--registry`` forces it), else SQL's teams."""
+    return load_registry(path) if path else load_registry_from_db(db)
 
 
 def _canonical(value: Any) -> str:

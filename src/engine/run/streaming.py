@@ -325,7 +325,7 @@ def analyze_team(
     result = {}
     for schema, operators in (
         ("v1", team.v1_operators),
-        ("v2", [] if team.v2_operator is None else [team.v2_operator]),
+        ("v2", team.v2_operators),
     ):
         analysis = SchemaAccumulator(schema, window, team.panels_for(schema))
         bind_log_context(stage=f"es:{schema}")

@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from alerts_bi_operations.registry import DEFAULT_REGISTRY_PATH
 from fastapi.testclient import TestClient
 from src import app as console
 from src import pages
@@ -14,6 +15,9 @@ from src.app import build_admin
 from src.auth import csrf_token
 from src.config import AdminSettings, load_config
 from src.engine.api.jobs import PUBLISHED_WHILE_WAITING
+
+#: No SQL in unit tests: the console reads the packaged registry file.
+REGISTRY = str(DEFAULT_REGISTRY_PATH)
 
 START, END = datetime(2026, 10, 5), datetime(2026, 10, 12)
 RUN = "1" * 64
@@ -337,7 +341,9 @@ SECRET = "s" * 40
 
 @pytest.fixture
 def client() -> TestClient:
-    return TestClient(build_admin(AdminSettings(load_config(), "unused", SECRET)))
+    return TestClient(
+        build_admin(AdminSettings(load_config(), "unused", SECRET, registry_path=REGISTRY))
+    )
 
 
 def form(**fields: Any) -> dict[str, Any]:

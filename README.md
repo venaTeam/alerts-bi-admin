@@ -50,7 +50,8 @@ poetry run alerts-bi-admin weekly --dry-run
 poetry run alerts-bi-admin weekly
 poetry run alerts-bi-admin weekly-status
 poetry run alerts-bi-admin db status
-poetry run alerts-bi-admin registry check --registry config/teams.json
+poetry run alerts-bi-admin teams import --registry config/teams.json
+poetry run alerts-bi-admin registry check
 poetry run alerts-bi-admin report --run-id <id>
 poetry run alerts-bi-admin publications --team <team>
 poetry run alerts-bi-admin publish --run-id <id>
@@ -66,9 +67,10 @@ Monday week. Historical runs and the fixed-clock acceptance oracle remain readab
 Weekly jobs retain
 the Monday UTC windows, SQL schedule lock, health gate, catch-up and publication policy.
 Run exactly one weekly scheduler. Operator commands support `--database`, while the listener additionally
-supports `ADMIN_DATABASE`. Registry is admin-owned `config/teams.json`; mount production values
-using `ADMIN_REGISTRY_PATH` or an explicit `--registry`. The listener, registry check,
-manual runs, weekly jobs and weekly status all honor that environment variable.
+supports `ADMIN_DATABASE`. Teams are read from SQL (migration 023): import
+`config/teams.json` once with `teams import`. Each run records its team's own version and a hash
+of that team's entry alone. An explicit `--registry` or `ADMIN_REGISTRY_PATH` forces a file
+instead; the listener, registry check, manual runs, weekly jobs and weekly status all honor it.
 Runs and weekly jobs write no files: the three CSV downloads render from SQL on request.
 `report` exports a stored run's CSVs to `--out` (default `out/<run id prefix>`), and
 `run --out` and `weekly --out` also export. The OpenShift templates in `deploy/openshift/`

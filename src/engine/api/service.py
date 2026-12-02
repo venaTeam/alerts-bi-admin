@@ -11,7 +11,7 @@ from __future__ import annotations
 import threading
 from datetime import UTC, datetime
 
-from alerts_bi_operations.registry import RegistryError, load_registry
+from alerts_bi_operations.registry import RegistryError
 from alerts_bi_operations.report.render import build_run_outputs
 from alerts_bi_shared.db.connection import Database, connect
 from alerts_bi_shared.logging_setup import redact_error
@@ -19,6 +19,7 @@ from fastapi import HTTPException, status
 
 from ..config import ApiSettings, AppConfig
 from ..db.repositories import get_latest_run, persist_run
+from ..db.teams import load_team_registry
 from ..es.client import EsClient
 from ..llm.client import ClosableLlmClient, LlmClient
 from ..llm.fake import FakeLlmClient
@@ -64,9 +65,9 @@ class RunGate:
 
 
 def list_teams(settings: ApiSettings) -> list[TeamOut]:
-    path = settings.registry_path
     try:
-        loaded = load_registry(path) if path else load_registry()
+        with connect(settings.config.sql, settings.target_database) as db:
+            loaded = load_team_registry(db, settings.registry_path)
     except RegistryError as exc:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, str(exc)) from None
     return [
@@ -74,7 +75,7 @@ def list_teams(settings: ApiSettings) -> list[TeamOut]:
             team_id=team.team_id,
             display_name=team.display_name,
             v1_operators=list(team.v1_operators),
-            v2_operator=team.v2_operator,
+            v2_operators=list(team.v2_operators),
             panels=len(team.panels),
         )
         for team in loaded.teams

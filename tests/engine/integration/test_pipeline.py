@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from alerts_bi_operations.registry import DEFAULT_REGISTRY_PATH
 from alerts_bi_operations.report.render import OUTPUT_FILES, render_run_report
 from alerts_bi_shared.db.connection import Database, connect
 from src.engine.config import load_config
@@ -34,6 +35,7 @@ CONFIG = load_config()
 #: The mock dataset is generated against this fixed clock.
 RUN_AT = datetime(2026, 8, 25, 18, 0, 0, tzinfo=UTC)
 OUT_DIR = Path("out") / "test-pipeline"
+REGISTRY = str(DEFAULT_REGISTRY_PATH)
 
 RunFn = Callable[..., tuple[Any, RunSummary]]
 
@@ -84,6 +86,8 @@ def run(es_client: EsClient, db: Database) -> Iterator[RunFn]:
             llm_client=FakeLlmClient() if llm_client is _UNSET else llm_client,
             llm_disabled_reason=llm_disabled_reason,
             db=reuse_db,
+            # Without a db the run cannot read SQL; this module measures the mock registry.
+            registry_path=REGISTRY,
         )
         persist_run(db, payload)
         return payload, summary
@@ -260,6 +264,7 @@ def test_a_run_for_an_unknown_team_fails_before_any_elasticsearch_query(
             es_client=es_client,
             llm_client=None,
             llm_disabled_reason="disabled",
+            registry_path=REGISTRY,
         )
 
 
