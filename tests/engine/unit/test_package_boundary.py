@@ -31,6 +31,7 @@ def test_default_prompt_and_revision_graph_work_outside_the_checkout(
         ["serve"],
         ["run-worker", "--once"],
         ["registry", "check"],
+        ["teams", "import", "--registry", "teams.json"],
         ["publish", "--run-id", "example"],
     ],
 )

@@ -11,10 +11,10 @@ from alerts_bi_operations.registry import TeamEntry
 from src import pages
 from src.summary import snapshot_operators
 
-LEGACY = TeamEntry("legacy", "Legacy Batch Jobs", ("batch-team", "BATCH_JOBS", "<b>"), None)
-CHECKOUT = TeamEntry("checkout", "Checkout", ("platform-ops", "batch-team"), "checkout")
-FULFILMENT = TeamEntry("fulfilment", "Fulfilment", ("platform-ops",), "BATCH_JOBS")
-EMPTY = TeamEntry("search", "Search", (), None)
+LEGACY = TeamEntry("legacy", "Legacy Batch Jobs", ("batch-team", "BATCH_JOBS", "<b>"), ())
+CHECKOUT = TeamEntry("checkout", "Checkout", ("platform-ops", "batch-team"), ("checkout",))
+FULFILMENT = TeamEntry("fulfilment", "Fulfilment", ("platform-ops",), ("BATCH_JOBS",))
+EMPTY = TeamEntry("search", "Search", (), ())
 TEAMS = (LEGACY, CHECKOUT, FULFILMENT, EMPTY)
 RUN = {
     "window_start": datetime(2026, 10, 12, tzinfo=UTC),

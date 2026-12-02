@@ -95,6 +95,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     check.add_argument("--registry", help="registry path; default config/teams.json")
 
+    teams = subparsers.add_parser("teams", help="team tools")
+    teams_subparsers = teams.add_subparsers(dest="teams_command", required=True)
+    teams_import = teams_subparsers.add_parser(
+        "import", help="copy the registry file into SQL; refused once any team is there"
+    )
+    teams_import.add_argument("--registry", help="registry path; default config/teams.json")
+    teams_import.add_argument("--database", help="target database; default SQL_DATABASE")
+
     add_commands(subparsers)
     return parser
 
@@ -234,6 +242,24 @@ def _command_registry(args: argparse.Namespace, config: AdminConfig) -> int:
     return 0
 
 
+def _command_teams(args: argparse.Namespace, config: AdminConfig) -> int:
+    from alerts_bi_operations.registry import RegistryError, load_registry
+
+    from .engine.db.teams import TeamsImportRefused, import_registry
+
+    try:
+        registry_path = args.registry or read_str("ADMIN_REGISTRY_PATH") or None
+        loaded = load_registry(registry_path) if registry_path else load_registry()
+        with connect(config.sql, _target_database(args, config)) as db:
+            # No operator names are recorded; the trail says only that the file was imported.
+            count = import_registry(db, loaded, actor="import")
+    except (RegistryError, TeamsImportRefused) as exc:
+        sys.stderr.write(f"not imported: {exc}\n")
+        return 1
+    sys.stdout.write(f"imported {count} teams\n")
+    return 0
+
+
 def _command_admin(args: argparse.Namespace, config: AdminConfig) -> int:
     import uvicorn
 
@@ -326,6 +352,7 @@ def main(argv: list[str] | None = None) -> int:
         "decide": _command_decide,
         "decisions": _command_decisions,
         "registry": _command_registry,
+        "teams": _command_teams,
     }
     return handlers[args.command](args, config)
 
