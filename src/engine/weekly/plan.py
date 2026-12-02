@@ -6,7 +6,9 @@ starts hours late still covers exactly the right week, and every team's weeks li
 
 The plan is a pure function of the team's latest published week and the current time:
 
-* a team with nothing published gets the most recent completed week only;
+* a team with nothing published gets the most recent completed week only - unless it was
+  created in SQL, when it starts with the week it was created in and nothing earlier, so
+  weeks before the team existed are never planned;
 * a team with history gets every completed week after its latest published one, oldest first,
   so a missed scheduler run is caught up rather than left as a gap;
 * a week that is already older than Elasticsearch retention is reported as expired instead of
@@ -26,6 +28,7 @@ __all__ = [
     "RETENTION_DAYS",
     "WEEK",
     "WeeklyPlan",
+    "first_week_end",
     "is_week_boundary",
     "latest_week_end",
     "plan_weeks",
@@ -55,6 +58,11 @@ def latest_week_end(now: datetime) -> datetime:
     return midnight - timedelta(days=midnight.weekday())
 
 
+def first_week_end(created_at: datetime | None) -> datetime | None:
+    """The first Monday 00:00 UTC strictly after a team was created; None when it has no date."""
+    return None if created_at is None else latest_week_end(created_at) + WEEK
+
+
 @dataclass(frozen=True, slots=True)
 class WeeklyPlan:
     #: Week ends to run and publish, oldest first.
@@ -70,24 +78,32 @@ def plan_weeks(
     now: datetime,
     *,
     retention_days: int = RETENTION_DAYS,
+    first_week_end: datetime | None = None,
 ) -> WeeklyPlan:
-    """The weeks due for one team at ``now``."""
+    """The weeks due for one team at ``now``.
+
+    ``first_week_end`` (a Monday boundary, see :func:`first_week_end`) only matters while
+    nothing is published: it is where a team made after the schedule began starts.
+    """
     last = latest_week_end(now)
     if latest_published_end is None:
-        return WeeklyPlan(due=(last,))
-
-    latest = _utc(latest_published_end)
-    if not is_week_boundary(latest):
-        return WeeklyPlan(
-            blocked=(
-                f"the latest published week ends {latest:%Y-%m-%d %H:%M} UTC, not on a Monday "
-                "00:00 UTC boundary, so no scheduled week can follow it; publish the first "
-                "Monday-aligned week by hand with --allow-gap, or withdraw the unaligned weeks"
+        if first_week_end is None:
+            return WeeklyPlan(due=(last,))
+        end = _utc(first_week_end)
+    else:
+        latest = _utc(latest_published_end)
+        if not is_week_boundary(latest):
+            return WeeklyPlan(
+                blocked=(
+                    f"the latest published week ends {latest:%Y-%m-%d %H:%M} UTC, not on a "
+                    "Monday 00:00 UTC boundary, so no scheduled week can follow it; publish the "
+                    "first Monday-aligned week by hand with --allow-gap, or withdraw the "
+                    "unaligned weeks"
+                )
             )
-        )
+        end = latest + WEEK
 
     ends: list[datetime] = []
-    end = latest + WEEK
     while end <= last:
         ends.append(end)
         end += WEEK

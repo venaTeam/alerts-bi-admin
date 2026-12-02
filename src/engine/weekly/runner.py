@@ -45,7 +45,7 @@ from ..es.client import EsClient
 from ..llm.client import LlmClient
 from ..run.orchestrator import compute_run_id, execute_run
 from ..run.outputs import render_run_report
-from .plan import WEEK, plan_weeks
+from .plan import WEEK, first_week_end, plan_weeks
 
 __all__ = [
     "BACKFILL_WAIT",
@@ -333,7 +333,11 @@ def _run_team(
     out_root: Path | None,
     dry_run: bool,
 ) -> list[Outcome]:
-    plan = plan_weeks(_latest_published_end(db, team.team_id), now)
+    plan = plan_weeks(
+        _latest_published_end(db, team.team_id),
+        now,
+        first_week_end=first_week_end(team.created_at),
+    )
     if plan.blocked:
         return [Outcome(team.team_id, None, "blocked", detail=plan.blocked)]
 
@@ -559,10 +563,18 @@ def _log_outcome(outcome: Outcome) -> None:
     )
 
 
-def next_due(latest_published_end: datetime | None, now: datetime) -> datetime:
+def next_due(
+    latest_published_end: datetime | None,
+    now: datetime,
+    *,
+    created_at: datetime | None = None,
+) -> datetime:
     """The end of the next week the schedule will publish for a team."""
-    plan = plan_weeks(latest_published_end, now)
+    first = first_week_end(created_at)
+    plan = plan_weeks(latest_published_end, now, first_week_end=first)
     if plan.due:
         return plan.due[0]
+    if latest_published_end is None and first is not None:
+        return first  # nothing is due until the week it was created in ends
     base = latest_published_end or now
     return (base.replace(tzinfo=UTC) if base.tzinfo is None else base) + WEEK

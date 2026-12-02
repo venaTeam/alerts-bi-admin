@@ -12,7 +12,7 @@ import unicodedata
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from importlib.resources import files
 from importlib.resources.abc import Traversable
 from pathlib import Path
@@ -110,7 +110,7 @@ class TeamEntry:
     raw: dict[str, Any] | None = None
     #: Edit counter of a team read from SQL; None for a team read from the file.
     version: int | None = None
-    #: When the team was created in SQL; None for a team imported from the file.
+    #: When the team was created in SQL (UTC); None for a team imported from the file.
     created_at: datetime | None = None
 
     @property
@@ -343,7 +343,12 @@ def registry_from_rows(
             require_operator=False,
         )
     kept = [
-        replace(TeamEntry.from_dict(entry), version=row["version"], created_at=row["created_at"])
+        replace(
+            TeamEntry.from_dict(entry),
+            version=row["version"],
+            # DATETIME2 comes back naive and holds UTC; say so, so no reader guesses local time.
+            created_at=None if row["created_at"] is None else row["created_at"].replace(tzinfo=UTC),
+        )
         for entry, row in zip(entries, teams, strict=True)
         if entry["v1_operators"] or entry["v2_operator"] is not None
     ]

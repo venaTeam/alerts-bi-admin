@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -154,7 +154,8 @@ def test_the_row_columns_become_the_files_fields() -> None:
     }
     assert json.dumps(team.raw["planning"]) == '{"v1_rule_effort_days": 3}'
     assert team.weekly_review and team.v1_rule_effort_days == 3
-    assert team.version == 4 and team.created_at == NOW
+    # DATETIME2 comes back naive and holds UTC; the team says so.
+    assert team.version == 4 and team.created_at == NOW.replace(tzinfo=UTC)
     assert team.panels[0].panel_id == "p"
 
 

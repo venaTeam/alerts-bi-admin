@@ -394,7 +394,7 @@ def _command_weekly_status(args: argparse.Namespace, config: AppConfig) -> int:
                 {"t": team.team_id},
             )
             published = _instant(latest_end) if latest_end else "nothing published"
-            due = _instant(next_due(latest_end, now))
+            due = _instant(next_due(latest_end, now, created_at=team.created_at))
             outcome = (
                 f"{last['outcome']} ({_instant(last['invoked_at'])})"
                 + (f": {last['detail']}" if last["detail"] else "")
