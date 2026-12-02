@@ -18,30 +18,49 @@ CONFIG = LlmConfig(True, "", SECRET, "claude-opus-5-5", 1000, 200, False, provid
 REQUEST = httpx2.Request("POST", "https://api.invalid/v1/messages")
 
 
+class _Stream:
+    """The context manager ``messages.stream`` returns; ``get_final_message`` yields the reply."""
+
+    def __init__(self, message: SimpleNamespace | None, error: Exception | None) -> None:
+        self._message = message
+        self._error = error
+
+    def __enter__(self) -> _Stream:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+    def get_final_message(self) -> SimpleNamespace:
+        if self._error is not None:
+            raise self._error
+        assert self._message is not None
+        return self._message
+
+
 def fake(stop_reason: str = "end_turn", text: str = '{"verdicts": []}') -> SimpleNamespace:
-    """A stand-in SDK client: records the call and returns a canned message."""
+    """A stand-in SDK client: records the call and streams back a canned message."""
     calls: list[dict[str, Any]] = []
+    message = SimpleNamespace(
+        model="claude-opus-5-5-20261201",
+        stop_reason=stop_reason,
+        content=[
+            SimpleNamespace(type="thinking", thinking="reasoning"),
+            SimpleNamespace(type="text", text=text),
+        ],
+        usage=SimpleNamespace(input_tokens=10, output_tokens=5, cache_read_input_tokens=3),
+    )
 
-    def create(**kwargs: Any) -> SimpleNamespace:
+    def stream(**kwargs: Any) -> _Stream:
         calls.append(kwargs)
-        return SimpleNamespace(
-            model="claude-opus-5-5-20261201",
-            stop_reason=stop_reason,
-            content=[
-                SimpleNamespace(type="thinking", thinking="reasoning"),
-                SimpleNamespace(type="text", text=text),
-            ],
-            usage=SimpleNamespace(input_tokens=10, output_tokens=5, cache_read_input_tokens=3),
-        )
+        return _Stream(message, None)
 
-    return SimpleNamespace(messages=SimpleNamespace(create=create), calls=calls)
+    return SimpleNamespace(messages=SimpleNamespace(stream=stream), calls=calls)
 
 
 def raising(exc: Exception) -> SimpleNamespace:
-    def create(**_kwargs: Any) -> None:
-        raise exc
-
-    return SimpleNamespace(messages=SimpleNamespace(create=create))
+    """Fails while streaming, as a real timeout or HTTP error does."""
+    return SimpleNamespace(messages=SimpleNamespace(stream=lambda **_kwargs: _Stream(None, exc)))
 
 
 def run(sdk: SimpleNamespace, config: LlmConfig = CONFIG) -> Completion:
@@ -67,7 +86,7 @@ def test_request_shape() -> None:
     }
     assert kwargs["cache_control"] == {"type": "ephemeral"}
     assert "temperature" not in kwargs
-    assert kwargs["max_tokens"] == 16000
+    assert kwargs["max_tokens"] == 64000
 
     capped = fake()
     run(capped, replace(CONFIG, max_completion_tokens=4096))
@@ -162,3 +181,11 @@ def test_schema_for_claude_drops_only_maxlength() -> None:
         "justification"
     ]
     assert justification["maxLength"] == 1000
+
+
+def test_anthropic_needs_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The engine's settings are the only source: the SDK's own env fallback is not used.
+    monkeypatch.setenv("ANTHROPIC_API_KEY", SECRET)
+    with pytest.raises(ValueError) as caught:
+        AnthropicLlmClient(replace(CONFIG, api_key=""))
+    assert str(caught.value) == "LLM_API_KEY is required to call the model"

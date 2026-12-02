@@ -22,7 +22,8 @@ from .response import response_json_schema
 __all__ = ["AnthropicLlmClient", "schema_for_claude"]
 
 #: ``max_tokens`` is required by the API; used when ``LLM_MAX_COMPLETION_TOKENS`` is unset.
-DEFAULT_MAX_TOKENS = 16000
+#: Sized for a 200-verdict batch plus adaptive thinking; the SDK expects streaming at this size.
+DEFAULT_MAX_TOKENS = 64000
 
 
 def schema_for_claude() -> dict[str, Any]:
@@ -60,10 +61,13 @@ class AnthropicLlmClient:
     def __init__(self, config: LlmConfig, client: Any | None = None) -> None:
         if not config.model:
             raise ValueError("LLM_MODEL is required to call the model")
+        if not config.api_key:
+            # Engine settings are the only source; the SDK's ANTHROPIC_API_KEY fallback is unused.
+            raise ValueError("LLM_API_KEY is required to call the model")
         self.config = config
         self.model_version = config.model_revision or config.model
         self.client: Any = client or Anthropic(
-            api_key=config.api_key or None,
+            api_key=config.api_key,
             base_url=config.base_url or None,
             timeout=config.timeout_ms / 1000,
             max_retries=0,
@@ -73,14 +77,15 @@ class AnthropicLlmClient:
         self, *, system_prompt: str, request_text: str, batch_id: str, attempt: int
     ) -> Completion:
         try:
-            message = self.client.messages.create(
+            with self.client.messages.stream(
                 model=self.config.model,
                 max_tokens=self.config.max_completion_tokens or DEFAULT_MAX_TOKENS,
                 system=system_prompt,
                 messages=[{"role": "user", "content": request_text}],
                 output_config={"format": {"type": "json_schema", "schema": schema_for_claude()}},
                 cache_control={"type": "ephemeral"},
-            )
+            ) as stream:
+                message = stream.get_final_message()
         except APITimeoutError as exc:
             raise LlmTransportError("model request timed out", "timeout") from exc
         except AnthropicError as exc:
