@@ -357,7 +357,7 @@ group writes one `llm.group` record listing its alerts with their outcome, so a 
 an alert (`alerts.application`, `alerts.key_field`) can be searched; those records reach the
 console only at `LOG_LEVEL=debug`. The sender never blocks: it buffers up to 16 MB, sends every
 second, drops records when the collector is unreachable and says so once a minute
-(`log.forward_failed`). Shared 0.1.10 adds it, and operations 0.2.9 pins it. Deploying the
+(`log.forward_failed`). Shared 0.1.11 has it, and operations 0.2.9 pins it. Deploying the
 collector is `deploy/openshift/README.md` section 15 (design "Log shipping to Elasticsearch").
 
 Migration `019_erase_operator_names` blanks every name already stored. It is roll-forward only:

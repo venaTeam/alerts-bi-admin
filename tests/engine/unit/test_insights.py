@@ -6,7 +6,9 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
+import pytest
 from alerts_bi_shared.catalogs import CORE_RULE_IDS
+from alerts_bi_shared.insights import rule_uid_of
 from alerts_bi_shared.insights.aggregate import (
     biggest,
     by_application,
@@ -565,3 +567,20 @@ def test_primary_rule_omits_zeros_and_follows_the_catalogue() -> None:
     every = tuple(_flagged(rid, rid) for rid in reversed(CORE_RULE_IDS))
     assert [rid for rid, _ in primary_rule_counts(every, "v1")] == list(CORE_RULE_IDS)
     assert CORE_RULE_IDS == ("R1", "R2", "R3", "R4", "R5", "R6", "R7")
+
+
+@pytest.mark.parametrize(
+    ("url", "uid"),
+    [
+        ("https://g.example/alerting/grafana/abc123/view", "abc123"),
+        ("https://g.example/alerting/grafana/abc123/edit?orgId=1", "abc123"),
+        ("  https://g.example/alerting/abc-1_x/view#top  ", "abc-1_x"),
+        ("https://g.example/alerting/grafana/abc123/view/", "abc123"),
+        ("https://g.example/d/xyz/dash?viewPanel=2", None),
+        ("https://g.example/alerting/list", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_rule_uid_of_forms(url: str | None, uid: str | None) -> None:
+    assert rule_uid_of(url) == uid

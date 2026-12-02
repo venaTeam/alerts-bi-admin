@@ -131,6 +131,15 @@ def test_each_process_writes_to_its_index_and_a_run_routes_to_runs(
     assert "stream" not in inside["line"]
 
 
+def test_icecream_stream(capsys: pytest.CaptureFixture[str]) -> None:
+    configure_logging("icecream", fmt="json", capture_libraries=False)
+    log.info("x.y", "where")
+    configure_logging("ui", fmt="json", capture_libraries=False)
+    log.info("x.y", "where")
+    icecream, ui = _json_lines(capsys)
+    assert (icecream["stream"], ui["stream"]) == ("icecream", "admin")
+
+
 def test_identifier_fields_join_the_context(capsys: pytest.CaptureFixture[str]) -> None:
     log.info("run.job_submitted", "Accepted", status="queued", job_id=JOB_ID, team_id="t")
 

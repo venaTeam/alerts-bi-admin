@@ -5,6 +5,7 @@ No I/O and no SQL: the reader portal and the admin app each turn their own rows 
 portal may import this package; it imports nothing the portal is forbidden to reach.
 """
 
+from alerts_bi_shared.insights.estimate import rule_uid_of
 from alerts_bi_shared.insights.model import (
     AlertRow,
     AppRow,
@@ -31,4 +32,5 @@ __all__ = [
     "SummaryInputs",
     "TeamSummary",
     "WeekRules",
+    "rule_uid_of",
 ]

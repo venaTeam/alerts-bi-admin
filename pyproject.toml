@@ -5,7 +5,7 @@ description = "Unified Alerts BI operator, analysis, migrations and weekly sched
 requires-python = ">=3.12"
 readme = "README.md"
 dependencies = [
-    "alerts-bi-shared==0.1.10",
+    "alerts-bi-shared==0.1.11",
     "alerts-bi-operations==0.2.9",
     "elasticsearch>=8.15,<9",
     "openai>=1.55,<2",
