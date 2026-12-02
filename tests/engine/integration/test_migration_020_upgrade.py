@@ -72,10 +72,11 @@ def test_020_adds_operator_columns_and_keeps_every_review(monkeypatch: pytest.Mo
         "020_portal_review_operators",
         "021_parallel_run_slots",
         "022_long_key_fields",
+        "023_teams",
     ]
 
     with connect(CONFIG.sql, DB) as db:
-        assert migrations.current_revision(db) == "022_long_key_fields"
+        assert migrations.current_revision(db) == "023_teams"
         check_schema(db)
         after = _reviews(db)
         # Every earlier column keeps its value and position; the two new ones come last.

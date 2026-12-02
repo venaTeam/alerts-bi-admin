@@ -67,14 +67,18 @@ REQUIRED_COLUMNS: dict[str, str] = {
         "state, note, decided_at, decided_by"
     ),
     "weekly_review_log": "log_id, invoked_at, team_id, window_end, outcome, run_id, detail",
+    "teams": (
+        "team_id, display_name, name_key, weekly_enabled, v1_rule_effort_days, panels, version, "
+        "created_at, updated_at, updated_by"
+    ),
+    "team_operators": "team_id, schema, position, operator",
+    "team_folders": "team_id, position, folder_uid, url",
+    "team_changes": "id, team_id, changed_by, changed_at, before, after",
 }
 
 
 def check_schema(db: Database) -> None:
     """Refuse readiness when an operator query needs unavailable tables or columns."""
-    for table, columns in REQUIRED_COLUMNS.items():
-        names = ", ".join(f"[{column.strip()}]" for column in columns.split(","))
-        db.query(f"SELECT TOP 0 {names} FROM [{table}]")
     for version in (
         "009_run_deletion",
         "011_run_job_keys",
@@ -89,6 +93,7 @@ def check_schema(db: Database) -> None:
         "020_portal_review_operators",
         "021_parallel_run_slots",
         "022_long_key_fields",
+        "023_teams",
     ):
         if (
             db.query_one(
@@ -98,3 +103,7 @@ def check_schema(db: Database) -> None:
             is None
         ):
             raise ValueError(f"The operator schema needs migration {version}.")
+    # After the versions, so a database missing a migration is told which one, not which table.
+    for table, columns in REQUIRED_COLUMNS.items():
+        names = ", ".join(f"[{column.strip()}]" for column in columns.split(","))
+        db.query(f"SELECT TOP 0 {names} FROM [{table}]")

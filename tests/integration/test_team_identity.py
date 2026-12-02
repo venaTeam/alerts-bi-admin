@@ -35,6 +35,10 @@ TABLES = {
     "weekly_review_log",
     "run_jobs",
     "run_backfills",
+    "teams",
+    "team_operators",
+    "team_folders",
+    "team_changes",
 }
 
 
@@ -76,6 +80,7 @@ def test_upgrade_preserves_rows_and_case_distinct_publications(
         "020_portal_review_operators",
         "021_parallel_run_slots",
         "022_long_key_fields",
+        "023_teams",
     ]
     with connect(CONFIG.sql, DB) as db:
         check_schema(db)

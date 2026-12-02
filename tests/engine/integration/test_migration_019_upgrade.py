@@ -150,10 +150,11 @@ def test_019_erases_names_and_keeps_everything_else(monkeypatch: pytest.MonkeyPa
         "020_portal_review_operators",
         "021_parallel_run_slots",
         "022_long_key_fields",
+        "023_teams",
     ]
 
     with connect(CONFIG.sql, DB) as db:
-        assert migrations.current_revision(db) == "022_long_key_fields"
+        assert migrations.current_revision(db) == "023_teams"
         assert _counts(db) == before
         check_schema(db)
         publications = db.query(

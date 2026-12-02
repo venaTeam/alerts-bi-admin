@@ -174,10 +174,10 @@ def test_022_upgrades_a_populated_database_and_readiness_requires_it(
         db.rollback()
 
     applied, _already = migrations.migrate(CONFIG.sql, DB)
-    assert applied == ["022_long_key_fields"]
+    assert applied == ["022_long_key_fields", "023_teams"]
 
     with connect(CONFIG.sql, DB) as db:
-        assert migrations.current_revision(db) == "022_long_key_fields"
+        assert migrations.current_revision(db) == "023_teams"
         assert _counts(db) == before
         # The hash covers the value, not the declared width: every stored identity keeps it.
         assert _hashes(db) == hashes
@@ -266,8 +266,8 @@ def test_a_failed_022_rolls_back_completely_and_a_retry_applies_it(
             db.commit()
 
     applied, _already = migrations.migrate(CONFIG.sql, DB)
-    assert applied == ["022_long_key_fields"]
+    assert applied == ["022_long_key_fields", "023_teams"]
     with connect(CONFIG.sql, DB) as db:
-        assert migrations.current_revision(db) == "022_long_key_fields"
+        assert migrations.current_revision(db) == "023_teams"
         assert _counts(db) == before
         assert _hashes(db) == hashes
