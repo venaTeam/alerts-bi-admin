@@ -31,6 +31,13 @@ def test_every_new_object_is_denied_to_the_reader_role() -> None:
         assert f"DENY SELECT, INSERT, UPDATE, DELETE ON {name} TO alerts_bi_reader;" in sql, name
 
 
+def test_an_empty_display_name_and_an_empty_operator_are_checked() -> None:
+    # Registry validation is all-or-nothing: one such row would fail every team's run.
+    sql = SQL.read_text("utf-8")
+    assert "CONSTRAINT ck_teams_display_name CHECK (DATALENGTH(display_name) > 0)" in sql
+    assert "CONSTRAINT ck_team_operators_operator CHECK (DATALENGTH(operator) > 0)" in sql
+
+
 def test_no_new_object_is_named_like_a_portal_view() -> None:
     sql = SQL.read_text("utf-8")
     created = re.findall(r"^CREATE (?:TABLE|VIEW) (\w+)", sql, re.MULTILINE)

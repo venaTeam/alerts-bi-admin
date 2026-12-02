@@ -6,6 +6,9 @@
 -- display name and is unique, so two teams cannot share a name. SCHEMA is a reserved word,
 -- hence [schema] in team_operators and in the view.
 --
+-- An empty display name or operator is refused here: the registry is validated as a whole, so
+-- one such row would fail every team's run.
+--
 -- panels holds the registry file's panels array as JSON. created_at is NULL for a team imported
 -- from the file. team_operators allows the same operator twice in a position list. team_changes
 -- has no foreign key: a team's history outlives the team.
@@ -25,7 +28,8 @@ CREATE TABLE teams (
     updated_at          DATETIME2(3)  NOT NULL,
     updated_by          NVARCHAR(256) NOT NULL,
     CONSTRAINT pk_teams PRIMARY KEY (team_id),
-    CONSTRAINT uq_teams_name_key UNIQUE (name_key)
+    CONSTRAINT uq_teams_name_key UNIQUE (name_key),
+    CONSTRAINT ck_teams_display_name CHECK (DATALENGTH(display_name) > 0)
 );
 
 CREATE TABLE team_operators (
@@ -35,6 +39,7 @@ CREATE TABLE team_operators (
     operator   NVARCHAR(256) COLLATE Latin1_General_100_BIN2 NOT NULL,
     CONSTRAINT pk_team_operators PRIMARY KEY (team_id, [schema], position),
     CONSTRAINT ck_team_operators_schema CHECK ([schema] IN (N'v1', N'v2')),
+    CONSTRAINT ck_team_operators_operator CHECK (DATALENGTH(operator) > 0),
     CONSTRAINT fk_team_operators_team FOREIGN KEY (team_id) REFERENCES teams(team_id)
 );
 

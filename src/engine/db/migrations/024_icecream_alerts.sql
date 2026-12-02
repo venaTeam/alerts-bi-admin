@@ -45,7 +45,7 @@ CREATE TABLE run_icecream_alerts (
 );
 
 CREATE INDEX ix_run_icecream_alerts_rule ON run_icecream_alerts (run_id, rule_uid)
-    INCLUDE (alert_schema, problem_mask, cycles, events, application);
+    INCLUDE (alert_schema, problem_mask, checked, cycles, events, application);
 GO
 
 CREATE VIEW icecream_alerts AS

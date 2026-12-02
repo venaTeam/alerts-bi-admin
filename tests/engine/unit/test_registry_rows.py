@@ -111,6 +111,45 @@ def test_two_operators_raw_has_both_keys() -> None:
     assert team.v2_operators == ("first", "second") and team.v2_operator == "first"
 
 
+@pytest.mark.parametrize("position", [0, 1, 2])
+def test_every_v2_operator_must_not_be_empty(position: int) -> None:
+    # The file schema checks only v2_operator, the first; the rest are held to its minLength here.
+    names = ["a", "b", "c"]
+    names[position] = ""
+    rows = [operator_row("team-a", "v2", i, name) for i, name in enumerate(names)]
+    with pytest.raises(RegistryError, match=f"team-a/v2_operators/{position} must not be empty"):
+        registry_from_rows([team_row()], rows, [])
+
+
+def test_the_import_refuses_an_empty_second_v2_operator_and_writes_nothing() -> None:
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from alerts_bi_operations.registry import TeamEntry
+    from src.engine.db.teams import import_registry
+
+    team = TeamEntry.from_dict(
+        {
+            "team_id": "team-a",
+            "display_name": "Team A",
+            "v1_operators": [],
+            "v2_operator": "a",
+            "v2_operators": ["a", ""],
+        }
+    )
+    loaded = LoadedRegistry({"teams": []}, "x", "0" * 64, None, (team,))
+    writes: list[str] = []
+    db = SimpleNamespace(
+        transaction=nullcontext,
+        query_one=lambda _sql: {"n": 0},
+        execute_many=lambda sql, _rows: writes.append(sql),
+    )
+
+    with pytest.raises(RegistryError, match="v2_operators/1 must not be empty"):
+        import_registry(db, loaded, actor="import")  # type: ignore[arg-type]
+    assert not writes
+
+
 def test_no_v2_operator_reads_as_null_and_none() -> None:
     team = one().teams[0]
     assert team.raw is not None and team.raw["v2_operator"] is None

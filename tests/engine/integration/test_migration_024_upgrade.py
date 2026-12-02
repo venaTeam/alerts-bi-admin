@@ -122,7 +122,7 @@ def test_the_rule_index_has_the_planned_columns_and_none_names_key_field(
     keys, included = by_index["ix_run_icecream_alerts_rule"]
     assert keys == ["run_id", "rule_uid"]
     assert sorted(included) == sorted(
-        ["alert_schema", "problem_mask", "cycles", "events", "application"]
+        ["alert_schema", "problem_mask", "checked", "cycles", "events", "application"]
     )
     assert "key_field" not in {c for k, i in by_index.values() for c in (*k, *i)}
 

@@ -152,6 +152,25 @@ def test_operators_keep_position_and_duplicates_but_only_for_v1_and_v2(
         upgraded.rollback()
 
 
+def test_an_empty_display_name_is_refused(upgraded: Database) -> None:
+    with pytest.raises(IntegrityError, match="ck_teams_display_name"):
+        upgraded.execute(INSERT_TEAM, {"id": "nameless", "name": "", "key": "nameless", "now": NOW})
+    upgraded.rollback()
+
+
+@pytest.mark.parametrize("schema", ["v1", "v2"])
+def test_an_empty_operator_is_refused(upgraded: Database, schema: str) -> None:
+    _team(upgraded, "blank-op", "blank-op")
+    upgraded.commit()  # so the refusal below is the CHECK, not the foreign key
+    with pytest.raises(IntegrityError, match="ck_team_operators_operator"):
+        upgraded.execute(
+            "INSERT INTO team_operators (team_id, [schema], position, operator) "
+            "VALUES (N'blank-op', :schema, 0, N'')",
+            {"schema": schema},
+        )
+    upgraded.rollback()
+
+
 def test_a_folder_uid_is_stored_once_per_team(upgraded: Database) -> None:
     _team(upgraded, "folders", "folders")
     insert = (

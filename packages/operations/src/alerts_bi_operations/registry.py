@@ -334,6 +334,14 @@ def registry_from_rows(
         entries.append(entry)
 
     document: dict[str, Any] = {"registry_version": DB_REGISTRY_VERSION, "teams": []}
+    # The schema check below sees only the first v2 operator; hold the rest to its minLength.
+    if empty := [
+        f"/teams/{e['team_id']}/v2_operators/{i} must not be empty"
+        for e in entries
+        for i, name in enumerate(e.get("v2_operators", ()))
+        if not name
+    ]:
+        raise RegistryError("registry validation failed", empty)
     if entries:
         validate_registry(
             {
