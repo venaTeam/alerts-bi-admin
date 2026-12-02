@@ -8,11 +8,12 @@ from alerts_bi_operations.review.publication import publish_run
 from alerts_bi_shared.db.connection import Database, connect
 from src.engine.config import load_config
 from src.engine.db import migrate as migrations
-from src.engine.db.repositories import PersistencePayload, persist_run
+from src.engine.db.repositories import PersistencePayload
 from src.readiness import check_schema
 
 from tests.engine.helpers.sql import (
     insert_verdict_row,
+    persist_before_024,
     sample_finding,
     sample_run,
     sample_verdict,
@@ -86,7 +87,7 @@ def test_015_upgrades_a_populated_database_and_readiness_requires_it(
     with connect(CONFIG.sql, DB) as db:
         assert migrations.current_revision(db) == PREVIOUS_HEAD
         # Before 015 only one spelling can exist, as in a real pre-upgrade store.
-        persist_run(
+        persist_before_024(
             db,
             PersistencePayload(
                 run=run,
@@ -140,7 +141,7 @@ def test_a_failed_015_rolls_back_completely_and_a_retry_applies_it(
 ) -> None:
     _reset_to_previous_head(monkeypatch)
     with connect(CONFIG.sql, DB) as db:
-        persist_run(db, PersistencePayload(run=sample_run(), findings=[sample_finding()]))
+        persist_before_024(db, PersistencePayload(run=sample_run(), findings=[sample_finding()]))
         # A schema-bound reference blocks the column change after the keys were dropped.
         db.execute(
             "CREATE VIEW dbo.blocks_015 WITH SCHEMABINDING AS "

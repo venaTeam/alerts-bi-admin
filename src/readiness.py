@@ -74,6 +74,11 @@ REQUIRED_COLUMNS: dict[str, str] = {
     "team_operators": "team_id, schema, position, operator",
     "team_folders": "team_id, position, folder_uid, url",
     "team_changes": "id, team_id, changed_by, changed_at, before, after",
+    "run_icecream_alerts": (
+        "run_id, alert_id, alert_schema, application, key_field, component, node_name, message, "
+        "severity, rule_uid, rule_url, problem_mask, checked, cycles, events, active_seconds, "
+        "first_seen, last_seen"
+    ),
 }
 
 
@@ -94,6 +99,7 @@ def check_schema(db: Database) -> None:
         "021_parallel_run_slots",
         "022_long_key_fields",
         "023_teams",
+        "024_icecream_alerts",
     ):
         if (
             db.query_one(

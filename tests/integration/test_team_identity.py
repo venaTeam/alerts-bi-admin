@@ -20,6 +20,7 @@ from src.engine.db.repositories import PersistencePayload, persist_run
 from src.queries import team_runs
 from src.readiness import check_schema
 
+from tests.engine.helpers.sql import persist_before_024
 from tests.helpers.sql import sample_run
 
 pytestmark = pytest.mark.integration
@@ -55,7 +56,9 @@ def test_upgrade_preserves_rows_and_case_distinct_publications(
         patch.setattr(migrations, "migrate", previous)
         migrations.reset_test_database(CONFIG.sql, DB)
     with connect(CONFIG.sql, DB) as db:
-        persist_run(db, PersistencePayload(run=sample_run(run_id="1" * 64, team_id="team-a")))
+        persist_before_024(
+            db, PersistencePayload(run=sample_run(run_id="1" * 64, team_id="team-a"))
+        )
         publish_run(db, "1" * 64, allow_gap=True)
         with pytest.raises(ValueError, match=TEAM_REVISION):
             check_schema(db)
@@ -81,6 +84,7 @@ def test_upgrade_preserves_rows_and_case_distinct_publications(
         "021_parallel_run_slots",
         "022_long_key_fields",
         "023_teams",
+        "024_icecream_alerts",
     ]
     with connect(CONFIG.sql, DB) as db:
         check_schema(db)

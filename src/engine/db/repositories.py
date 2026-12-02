@@ -30,6 +30,7 @@ from alerts_bi_shared.db.connection import Database
 from alerts_bi_shared.logging_setup import bind_log_context, log
 
 from .bulk import insert_rows
+from .icecream_models import build_icecream_alerts, write_icecream_alerts
 
 __all__ = [
     "PersistencePayload",
@@ -394,6 +395,7 @@ def persist_run(db: Database, payload: PersistencePayload) -> None:
             columns = tuple(payload.application_daily[0])
             insert_rows(db, "run_application_daily", columns, payload.application_daily)
         rebuild_read_models(db, str(run_id), payload.findings)
+        write_icecream_alerts(db, str(run_id), build_icecream_alerts(str(run_id), payload.findings))
         if payload.run.get("llm_assessed") and not any(
             row.get("quality_state") == "unassessed" for row in payload.findings
         ):

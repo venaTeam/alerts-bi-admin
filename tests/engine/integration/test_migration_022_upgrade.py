@@ -20,6 +20,7 @@ from src.readiness import check_schema
 
 from tests.engine.helpers.sql import (
     insert_verdict_row,
+    persist_before_024,
     sample_finding,
     sample_run,
     sample_verdict,
@@ -152,7 +153,7 @@ def test_022_upgrades_a_populated_database_and_readiness_requires_it(
     ]
     with connect(CONFIG.sql, DB) as db:
         assert migrations.current_revision(db) == PREVIOUS_HEAD
-        persist_run(db, PersistencePayload(run=run, findings=findings))
+        persist_before_024(db, PersistencePayload(run=run, findings=findings))
         insert_verdict_row(db, sample_verdict(key_field=OLD_WIDEST))
         publish_run(db, str(run["run_id"]), allow_gap=True)
         db.execute(
@@ -174,10 +175,10 @@ def test_022_upgrades_a_populated_database_and_readiness_requires_it(
         db.rollback()
 
     applied, _already = migrations.migrate(CONFIG.sql, DB)
-    assert applied == ["022_long_key_fields", "023_teams"]
+    assert applied == ["022_long_key_fields", "023_teams", "024_icecream_alerts"]
 
     with connect(CONFIG.sql, DB) as db:
-        assert migrations.current_revision(db) == "023_teams"
+        assert migrations.current_revision(db) == "024_icecream_alerts"
         assert _counts(db) == before
         # The hash covers the value, not the declared width: every stored identity keeps it.
         assert _hashes(db) == hashes
@@ -227,7 +228,7 @@ def test_a_failed_022_rolls_back_completely_and_a_retry_applies_it(
 ) -> None:
     _reset_to_previous_head(monkeypatch)
     with connect(CONFIG.sql, DB) as db:
-        persist_run(db, PersistencePayload(run=sample_run(), findings=[sample_finding()]))
+        persist_before_024(db, PersistencePayload(run=sample_run(), findings=[sample_finding()]))
         insert_verdict_row(db, sample_verdict())
         # A schema-bound view fails the last ALTER COLUMN, after the keys, indexes and hash
         # columns were dropped and three columns widened.
@@ -266,8 +267,8 @@ def test_a_failed_022_rolls_back_completely_and_a_retry_applies_it(
             db.commit()
 
     applied, _already = migrations.migrate(CONFIG.sql, DB)
-    assert applied == ["022_long_key_fields", "023_teams"]
+    assert applied == ["022_long_key_fields", "023_teams", "024_icecream_alerts"]
     with connect(CONFIG.sql, DB) as db:
-        assert migrations.current_revision(db) == "023_teams"
+        assert migrations.current_revision(db) == "024_icecream_alerts"
         assert _counts(db) == before
         assert _hashes(db) == hashes

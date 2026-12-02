@@ -14,7 +14,7 @@ from src.engine.config import load_config
 from src.engine.db import migrate as migrations
 from src.readiness import check_schema
 
-from tests.engine.helpers.sql import sample_finding, sample_run
+from tests.engine.helpers.sql import persist_before_024, sample_finding, sample_run
 
 pytestmark = pytest.mark.integration
 
@@ -58,11 +58,11 @@ def _team(db: Database, team_id: str, key: str) -> None:
 def upgraded() -> Iterator[Database]:
     with pytest.MonkeyPatch.context() as monkeypatch:
         _reset_to_previous_head(monkeypatch)
-    from src.engine.db.repositories import PersistencePayload, persist_run
+    from src.engine.db.repositories import PersistencePayload
 
     with connect(CONFIG.sql, DB) as db:
         assert migrations.current_revision(db) == PREVIOUS_HEAD
-        persist_run(db, PersistencePayload(run=sample_run(), findings=[sample_finding()]))
+        persist_before_024(db, PersistencePayload(run=sample_run(), findings=[sample_finding()]))
         db.commit()
         before = _runs(db)
         assert before
@@ -71,9 +71,9 @@ def upgraded() -> Iterator[Database]:
         db.rollback()
 
     applied, _already = migrations.migrate(CONFIG.sql, DB)
-    assert applied == ["023_teams"]
+    assert applied == ["023_teams", "024_icecream_alerts"]
     with connect(CONFIG.sql, DB) as db:
-        assert migrations.current_revision(db) == "023_teams"
+        assert migrations.current_revision(db) == "024_icecream_alerts"
         assert _runs(db) == before
         check_schema(db)
         yield db
@@ -213,6 +213,6 @@ def test_a_failed_023_rolls_back_completely_and_a_retry_applies_it(
             db.commit()
 
     applied, _already = migrations.migrate(CONFIG.sql, DB)
-    assert applied == ["023_teams"]
+    assert applied == ["023_teams", "024_icecream_alerts"]
     with connect(CONFIG.sql, DB) as db:
         check_schema(db)
