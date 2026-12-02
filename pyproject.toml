@@ -14,7 +14,8 @@ dependencies = [
     "pymssql>=2.4.3,<3",
     "jsonschema>=4.23,<5",
     "fastapi>=0.115,<1",
-    "uvicorn>=0.32,<1"
+    "uvicorn>=0.32,<1",
+    "anthropic>=1,<2"
 ]
 
 [project.scripts]

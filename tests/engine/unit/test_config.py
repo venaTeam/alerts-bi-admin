@@ -6,6 +6,9 @@ from pathlib import Path
 import pytest
 from alerts_bi_shared.logging_setup import redact_error
 from src.engine.config import MAX_BATCH_SIZE_CEILING, load_config, load_dotenv
+from src.engine.llm.anthropic_client import AnthropicLlmClient
+from src.engine.llm.openai_client import OpenAiLlmClient
+from src.engine.run.orchestrator import select_llm_client
 
 ENV_NAMES = [
     "ES_URL",
@@ -27,6 +30,7 @@ ENV_NAMES = [
     "SQL_TEST_DATABASE",
     "SQL_ENCRYPT",
     "SQL_TRUST_SERVER_CERTIFICATE",
+    "LLM_PROVIDER",
     "LLM_ENABLED",
     "LLM_BASE_URL",
     "LLM_API_KEY",
@@ -250,3 +254,37 @@ def test_redact_error_is_short_and_names_the_type() -> None:
     assert summary.startswith("ValueError: ")
     assert len(summary) <= 320
     assert redact_error(None) == "unknown error"
+
+
+def _enable_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_ENABLED", "true")
+    monkeypatch.setenv("LLM_BASE_URL", "https://model.invalid/v1")
+    monkeypatch.setenv("LLM_API_KEY", "sk-test-SECRET")
+    monkeypatch.setenv("LLM_MODEL", "some-model")
+
+
+def test_default_provider_is_openai(monkeypatch: pytest.MonkeyPatch) -> None:
+    _enable_model(monkeypatch)
+    assert load_config().llm.provider == "openai"
+    client, _ = select_llm_client(load_config(), use_llm=True)
+    assert isinstance(client, OpenAiLlmClient)
+
+    monkeypatch.setenv("LLM_PROVIDER", "anthropic")
+    client, _ = select_llm_client(load_config(), use_llm=True)
+    assert isinstance(client, AnthropicLlmClient)
+
+    monkeypatch.setenv("LLM_PROVIDER", "gpt")
+    with pytest.raises(ValueError, match="LLM_PROVIDER must be openai or anthropic"):
+        load_config()
+
+
+def test_anthropic_needs_no_base_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    _enable_model(monkeypatch)
+    monkeypatch.setenv("LLM_PROVIDER", "anthropic")
+    monkeypatch.setenv("LLM_BASE_URL", "")
+    client, _ = select_llm_client(load_config(), use_llm=True)
+    assert isinstance(client, AnthropicLlmClient)
+
+    monkeypatch.setenv("LLM_MODEL", "")
+    with pytest.raises(ValueError, match="LLM_MODEL is required to call the model"):
+        select_llm_client(load_config(), use_llm=True)

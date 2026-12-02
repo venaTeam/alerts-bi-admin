@@ -1,0 +1,164 @@
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import replace
+from types import SimpleNamespace
+from typing import Any
+
+import anthropic
+import httpx2
+import pytest
+from src.engine.config.llm import LlmConfig
+from src.engine.llm.anthropic_client import AnthropicLlmClient, schema_for_claude
+from src.engine.llm.client import Completion, LlmTransportError
+from src.engine.llm.response import response_json_schema
+
+SECRET = "sk-test-SECRET"
+CONFIG = LlmConfig(True, "", SECRET, "claude-opus-5-5", 1000, 200, False, provider="anthropic")
+REQUEST = httpx2.Request("POST", "https://api.invalid/v1/messages")
+
+
+def fake(stop_reason: str = "end_turn", text: str = '{"verdicts": []}') -> SimpleNamespace:
+    """A stand-in SDK client: records the call and returns a canned message."""
+    calls: list[dict[str, Any]] = []
+
+    def create(**kwargs: Any) -> SimpleNamespace:
+        calls.append(kwargs)
+        return SimpleNamespace(
+            model="claude-opus-5-5-20261201",
+            stop_reason=stop_reason,
+            content=[
+                SimpleNamespace(type="thinking", thinking="reasoning"),
+                SimpleNamespace(type="text", text=text),
+            ],
+            usage=SimpleNamespace(input_tokens=10, output_tokens=5, cache_read_input_tokens=3),
+        )
+
+    return SimpleNamespace(messages=SimpleNamespace(create=create), calls=calls)
+
+
+def raising(exc: Exception) -> SimpleNamespace:
+    def create(**_kwargs: Any) -> None:
+        raise exc
+
+    return SimpleNamespace(messages=SimpleNamespace(create=create))
+
+
+def run(sdk: SimpleNamespace, config: LlmConfig = CONFIG) -> Completion:
+    return AnthropicLlmClient(config, sdk).complete(
+        system_prompt="system text", request_text="request text", batch_id="b", attempt=1
+    )
+
+
+def status_error(headers: dict[str, str]) -> anthropic.APIStatusError:
+    response = httpx2.Response(429, headers=headers, request=REQUEST)
+    return anthropic.APIStatusError(f"rate limited for {SECRET}", response=response, body=None)
+
+
+def test_request_shape() -> None:
+    sdk = fake()
+    run(sdk)
+    (kwargs,) = sdk.calls
+    assert kwargs["model"] == "claude-opus-5-5"
+    assert kwargs["system"] == "system text"
+    assert kwargs["messages"] == [{"role": "user", "content": "request text"}]
+    assert kwargs["output_config"] == {
+        "format": {"type": "json_schema", "schema": schema_for_claude()}
+    }
+    assert kwargs["cache_control"] == {"type": "ephemeral"}
+    assert "temperature" not in kwargs
+    assert kwargs["max_tokens"] == 16000
+
+    capped = fake()
+    run(capped, replace(CONFIG, max_completion_tokens=4096))
+    assert capped.calls[0]["max_tokens"] == 4096
+
+
+def test_success_returns_text_and_metadata() -> None:
+    client = AnthropicLlmClient(CONFIG, fake())
+    result = client.complete(system_prompt="s", request_text="r", batch_id="b", attempt=1)
+    assert result == Completion(
+        '{"verdicts": []}',
+        {
+            "model": "claude-opus-5-5-20261201",
+            "finish_reason": "end_turn",
+            "input_tokens": 10,
+            "output_tokens": 5,
+            "cached_tokens": 3,
+        },
+    )
+    assert client.model_version == "claude-opus-5-5"
+
+
+def test_max_tokens_is_incomplete() -> None:
+    with pytest.raises(LlmTransportError) as caught:
+        run(fake("max_tokens", '{"verdicts": ['))
+    assert caught.value.kind == "incomplete"
+    assert caught.value.response_text == '{"verdicts": ['
+    assert caught.value.metadata["finish_reason"] == "max_tokens"
+
+
+def test_refusal_is_refusal() -> None:
+    with pytest.raises(LlmTransportError) as caught:
+        run(fake("refusal", ""))
+    assert caught.value.kind == "refusal"
+
+
+def test_empty_text_is_empty() -> None:
+    with pytest.raises(LlmTransportError) as caught:
+        run(fake(text="  \n"))
+    assert caught.value.kind == "empty"
+
+
+def test_timeout_and_status_errors() -> None:
+    with pytest.raises(LlmTransportError) as timeout:
+        run(raising(anthropic.APITimeoutError(request=REQUEST)))
+    assert timeout.value.kind == "timeout"
+
+    with pytest.raises(LlmTransportError) as status:
+        run(raising(status_error({"retry-after": "7"})))
+    assert (status.value.kind, status.value.retry_after) == ("transport", 7.0)
+
+
+@pytest.mark.parametrize("header", [{}, {"retry-after": "Wed, 21 Oct 2026 07:28:00 GMT"}])
+def test_unusable_retry_after_is_ignored(header: dict[str, str]) -> None:
+    with pytest.raises(LlmTransportError) as status:
+        run(raising(status_error(header)))
+    assert status.value.retry_after is None
+
+
+_CASES: list[Callable[[], SimpleNamespace]] = [
+    lambda: fake("max_tokens"),
+    lambda: fake("refusal"),
+    lambda: fake(text=" "),
+    lambda: raising(anthropic.APITimeoutError(request=REQUEST)),
+    lambda: raising(status_error({"retry-after": "7"})),
+    lambda: raising(
+        anthropic.APIConnectionError(message=f"cannot reach {SECRET}", request=REQUEST)
+    ),
+]
+
+
+@pytest.mark.parametrize("make", _CASES)
+def test_errors_do_not_contain_key(make: Callable[[], SimpleNamespace]) -> None:
+    with pytest.raises(LlmTransportError) as caught:
+        run(make())
+    exc = caught.value
+    assert SECRET not in f"{exc} {exc.metadata} {exc.response_text}"
+
+
+def _without_max_length(node: Any) -> Any:
+    if isinstance(node, dict):
+        return {k: _without_max_length(v) for k, v in node.items() if k != "maxLength"}
+    if isinstance(node, list):
+        return [_without_max_length(v) for v in node]
+    return node
+
+
+def test_schema_for_claude_drops_only_maxlength() -> None:
+    assert "maxLength" not in repr(schema_for_claude())
+    assert schema_for_claude() == _without_max_length(response_json_schema())
+    justification = response_json_schema()["properties"]["verdicts"]["items"]["properties"][
+        "justification"
+    ]
+    assert justification["maxLength"] == 1000

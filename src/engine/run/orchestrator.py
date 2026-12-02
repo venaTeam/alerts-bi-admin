@@ -28,6 +28,7 @@ from ..db.llm_audit import SqlLlmJournal
 from ..db.repositories import PersistencePayload, find_verdicts
 from ..domain.normalize import AlertRecord
 from ..es.client import EsClient
+from ..llm.anthropic_client import AnthropicLlmClient
 from ..llm.assess import AssessmentOutcome, assess_alerts, mark_all_unassessed
 from ..llm.client import LlmClient
 from ..llm.openai_client import OpenAiLlmClient
@@ -103,6 +104,8 @@ def select_llm_client(config: AppConfig, use_llm: bool) -> tuple[LlmClient | Non
         return None, "LLM assessment was disabled for this run"
     if not config.llm.enabled:
         return None, "LLM assessment is disabled by configuration (LLM_ENABLED)"
+    if config.llm.provider == "anthropic":
+        return AnthropicLlmClient(config.llm), None
     return OpenAiLlmClient(config.llm), None
 
 
