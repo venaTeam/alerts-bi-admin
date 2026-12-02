@@ -79,12 +79,15 @@ def test_request_shape() -> None:
     run(sdk)
     (kwargs,) = sdk.calls
     assert kwargs["model"] == "claude-opus-5-5"
-    assert kwargs["system"] == "system text"
+    # The breakpoint sits on the shared system prompt, not on the per-batch user message.
+    assert kwargs["system"] == [
+        {"type": "text", "text": "system text", "cache_control": {"type": "ephemeral"}}
+    ]
     assert kwargs["messages"] == [{"role": "user", "content": "request text"}]
     assert kwargs["output_config"] == {
         "format": {"type": "json_schema", "schema": schema_for_claude()}
     }
-    assert kwargs["cache_control"] == {"type": "ephemeral"}
+    assert "cache_control" not in kwargs
     assert "temperature" not in kwargs
     assert kwargs["max_tokens"] == 64000
 

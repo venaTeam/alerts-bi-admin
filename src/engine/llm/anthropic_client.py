@@ -80,10 +80,17 @@ class AnthropicLlmClient:
             with self.client.messages.stream(
                 model=self.config.model,
                 max_tokens=self.config.max_completion_tokens or DEFAULT_MAX_TOKENS,
-                system=system_prompt,
+                # The breakpoint is on the shared system prompt: the per-batch user message
+                # differs every call, so a top-level breakpoint would never be read back.
+                system=[
+                    {
+                        "type": "text",
+                        "text": system_prompt,
+                        "cache_control": {"type": "ephemeral"},
+                    }
+                ],
                 messages=[{"role": "user", "content": request_text}],
                 output_config={"format": {"type": "json_schema", "schema": schema_for_claude()}},
-                cache_control={"type": "ephemeral"},
             ) as stream:
                 message = stream.get_final_message()
         except APITimeoutError as exc:
