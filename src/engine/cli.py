@@ -20,11 +20,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from alerts_bi_shared.config.env import read_str
-from alerts_bi_shared.db.connection import connect
+from alerts_bi_shared.db.connection import Database, connect
 from alerts_bi_shared.logging_setup import bind_log_context, log
 from alerts_bi_shared.timefmt import iso_instant
 
 from .config import AppConfig, load_config
+from .db.icecream_models import backfill_icecream_alerts
 from .db.migrate import (
     applied_migrations,
     current_revision,
@@ -92,6 +93,14 @@ def add_commands(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]
     )
     grant.add_argument("--database", help="target database; default SQL_DATABASE")
     grant.add_argument("--login", help="login; default PORTAL_SQL_USER or alerts_bi_portal")
+
+    icecream = subparsers.add_parser("icecream", help="the rows Icecream reads")
+    icecream_subparsers = icecream.add_subparsers(dest="icecream_command", required=True)
+    backfill = icecream_subparsers.add_parser(
+        "backfill",
+        help="give each completed run stored before 024 its Icecream rows; safe to repeat",
+    )
+    backfill.add_argument("--database", help="target database; default SQL_DATABASE")
 
     weekly = subparsers.add_parser(
         "weekly",
@@ -293,6 +302,23 @@ def _command_db(args: argparse.Namespace, config: AppConfig) -> int:
     return 0
 
 
+def _command_icecream(args: argparse.Namespace, config: AppConfig) -> int:
+    def stored(db: Database) -> int:
+        with db.transaction():
+            row = db.query_one("SELECT COUNT_BIG(*) AS n FROM run_icecream_alerts")
+        return int(row["n"]) if row else 0
+
+    started = time.monotonic()
+    with connect(config.sql, _target_database(args, config)) as db:
+        before = stored(db)
+        runs = backfill_icecream_alerts(db)
+        rows = stored(db) - before
+    sys.stdout.write(
+        f"filled {runs} runs with {rows} rows in {time.monotonic() - started:.1f} seconds\n"
+    )
+    return 0
+
+
 def _migrate(config: AppConfig, database: str) -> tuple[list[str], list[str], float]:
     """Apply pending migrations; a failure is reported by the CLI under stage ``migrate``."""
     bind_log_context(stage="migrate")
@@ -433,7 +459,9 @@ def _command_verify(args: argparse.Namespace, config: AppConfig) -> int:
     return 1
 
 
-ENGINE_COMMANDS = frozenset({"run", "report", "db", "weekly", "weekly-status", "verify-acceptance"})
+ENGINE_COMMANDS = frozenset(
+    {"run", "report", "db", "icecream", "weekly", "weekly-status", "verify-acceptance"}
+)
 
 
 def dispatch(args: argparse.Namespace) -> int:
@@ -442,6 +470,7 @@ def dispatch(args: argparse.Namespace) -> int:
         "run": _command_run,
         "report": _command_report,
         "db": _command_db,
+        "icecream": _command_icecream,
         "weekly": _command_weekly,
         "weekly-status": _command_weekly_status,
         "verify-acceptance": _command_verify,

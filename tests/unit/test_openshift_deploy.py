@@ -8,6 +8,7 @@ application reads must be in config.env.example or secrets.env.example.
 from __future__ import annotations
 
 import re
+import shlex
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -16,6 +17,7 @@ from typing import Any
 import alerts_bi_shared.config.sql as sql_config
 import alerts_bi_shared.db.connection as connection
 import pytest
+from src.cli import build_parser
 
 ROOT = Path(__file__).resolve().parents[2]
 DEPLOY = ROOT / "deploy" / "openshift"
@@ -174,6 +176,14 @@ def test_admin_starts_without_configmap() -> None:
         jobs = re.findall(rf"^admin_job \S+ {command}.*$", runbook, flags=re.MULTILINE)
         assert jobs, command
         assert all(j.endswith(" --registry /etc/alerts-bi/teams.json") for j in jobs), jobs
+
+
+def test_every_command_the_runbook_runs_as_a_job_is_one_the_cli_has() -> None:
+    runbook = (DEPLOY / "README.md").read_text("utf-8")
+    commands = re.findall(r"^admin_job \S+ (.+)$", runbook, flags=re.MULTILINE)
+    assert "icecream backfill" in commands
+    for command in commands:
+        assert build_parser().parse_args(shlex.split(command)).command
 
 
 def test_the_init_container_runs_the_integration_tested_setup_command() -> None:

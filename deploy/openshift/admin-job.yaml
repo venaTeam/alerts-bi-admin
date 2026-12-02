@@ -1,6 +1,6 @@
 # OpenShift Template for one alerts-bi-admin command run once as a Job, for example
-# `db status`, `weekly --dry-run`, `weekly-status`, `teams import` or the maintenance
-# migration `db setup`. It uses the same image and configuration as admin.yaml, and reads teams
+# `db status`, `weekly --dry-run`, `weekly-status`, `teams import`, `icecream backfill` or the
+# maintenance migration `db setup`. It uses the same image and configuration as admin.yaml, and reads teams
 # from SQL like it. The registry file is mounted at /etc/alerts-bi/teams.json only for the
 # commands given `--registry /etc/alerts-bi/teams.json` (`teams import`, the file's `registry check`).
 #

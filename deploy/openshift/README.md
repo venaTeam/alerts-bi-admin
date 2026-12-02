@@ -568,7 +568,9 @@ On the first upgrade to a release that reads teams from SQL (migration 023 liste
 
 ### 7.7 Verify, then retire the old objects
 
-Run section 8. Then run section 9 to enable `alerts-bi-weekly`. Old weekly CronJobs under other
+Run section 8. Then run section 9 to enable `alerts-bi-weekly`. When 7.3 listed migration 024 (`024_icecream_alerts`),
+fill Icecream's past weeks once after section 8: [Fill Icecream's past weeks](#fill-icecreams-past-weeks).
+Old weekly CronJobs under other
 names stay suspended. After one scheduled cycle has succeeded, and only with the service owner's
 authorization, delete the obsolete runs-era objects (the old trigger Deployment, Service and
 Route, old weekly CronJobs and old migration Jobs). Keep the previous images, `previous/` and
@@ -745,6 +747,32 @@ Expect `applied <revision>` lines and `succeeded=1`. If it fails, do not start t
 the cause, delete the kept Job and run `admin_job` again. Then continue with 7.6, whose apply
 sets the replicas back to 1 (outside an upgrade: `oc scale deployment/alerts-bi-admin -n "$NS"
 --replicas=1` and, if you suspended it here, re-apply `admin.yaml` to restore the scheduler).
+
+### Fill Icecream's past weeks
+
+Migration 024 writes no row, and a run stored before it has none, so Icecream shows nothing for those
+weeks. Fill each completed run once from its stored findings. A run stored after 024 already has
+its rows and is skipped. Run it after section 8 (`db status` shows `024_icecream_alerts` applied). The
+console, the worker and the weekly job may keep running: each run is filled in its own short
+transaction under the lock a run stores with, so a run storing meanwhile waits for it at most a moment.
+
+```bash
+admin_job alerts-bi-icecream-backfill icecream backfill
+```
+
+Expect one `Filled <n> Icecream rows of run <id>` line for each run, then
+`filled <runs> runs with <rows> rows in <seconds> seconds` and `succeeded=1`. Repeat it as often as you
+like: a run that has rows is skipped, so a second pass prints `filled 0 runs with 0 rows`. If it fails,
+the runs before the failed one stay filled; fix the cause, delete the kept Job and run it again.
+
+- Only completed runs are filled. A withdrawn week is filled too, and stays hidden until it is published
+  again; a failed run is left alone.
+- A run with no Grafana alert gets no row and is looked at again on every pass; that costs one query.
+- A filled row has no cycle count and no active time (both `NULL`), because a stored finding does not
+  keep them. A run stored again later replaces its rows with ones that have both.
+- Measured on the disposable test database: 60 completed runs of 400 findings each (21,600 Grafana
+  alerts) filled in 16.2 seconds, about 0.3 seconds a run, and the second pass took 0.1 seconds. The
+  time grows with the number of runs and their findings.
 
 ## 11. Turn on SQL encryption
 

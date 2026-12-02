@@ -1,8 +1,9 @@
 """The rows Icecream reads: one for each Grafana alert of a run, written with the run.
 
 ``build_icecream_alerts`` maps stored findings onto ``run_icecream_alerts`` and
-``write_icecream_alerts`` replaces a run's rows. Both the run's own transaction and the
-back-fill of past weeks go through these two, so past and new rows come from one mapping.
+``write_icecream_alerts`` replaces a run's rows. Both the run's own transaction and
+``backfill_icecream_alerts``, which fills the runs stored before, go through these two, so past
+and new rows come from one mapping.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from typing import Any, Final
 
 from alerts_bi_shared.db.connection import Database
 from alerts_bi_shared.insights.estimate import rule_uid_of
+from alerts_bi_shared.logging_setup import log
 
 from ..rules.text import normalize_field_value
 from .bulk import insert_rows
@@ -154,3 +156,71 @@ def write_icecream_alerts(db: Database, run_id: str, rows: list[dict[str, Any]])
     """Replace the run's rows; the caller holds the transaction."""
     db.execute("DELETE FROM run_icecream_alerts WHERE run_id = :run_id", {"run_id": run_id})
     insert_rows(db, "run_icecream_alerts", COLUMNS, rows)
+
+
+#: Completed runs with no row (the views show only completed runs). A withdrawn week is filled too:
+#: the views hide it and a later publication shows it. A run with no Grafana alert never gets a
+#: row, so it stays in this set and each pass looks at it again.
+_UNFILLED: Final = (
+    "FROM runs AS r WHERE r.status = 'completed' AND NOT EXISTS "
+    "(SELECT 1 FROM run_icecream_alerts AS a WHERE a.run_id = r.run_id)"
+)
+
+#: What ``build_icecream_alerts`` reads of a finding that ``alert_findings`` keeps, under the same
+#: names and in the same form (the rule ids are the comma-joined strings the run wrote). It is not
+#: ``SELECT *``: that would load every alert document. ``cycles`` and ``active_seconds`` are not
+#: stored, so the rows get NULL for them.
+_STORED_FINDING: Final = (
+    "alert_schema, application, key_field, component, node_name, message, severity, provider, "
+    "alert_rule_url, core_rule_ids, readiness_rule_ids, fire_pattern, quality_state, row_count, "
+    "first_seen, last_seen"
+)
+
+
+def backfill_icecream_alerts(db: Database, *, batch_runs: int = 20) -> int:
+    """Fill the rows of each completed run that has none from its stored findings; return how many
+    runs got rows. One transaction for each run, so a failure keeps the runs before it and a
+    repeat starts after them. ``batch_runs`` is how many runs one look for work names."""
+    if batch_runs < 1:
+        raise ValueError("batch_runs must be at least 1")
+    # repositories imports this module for persist_run, so the lock comes in here.
+    from .repositories import _lock_persistence
+
+    filled, after = 0, ""
+    while True:
+        with db.transaction():
+            # Keyed by run_id, so a run that gets no row is not asked for again.
+            run_ids = [
+                row["run_id"]
+                for row in db.query(
+                    f"SELECT TOP (:batch) r.run_id {_UNFILLED} AND r.run_id > :after "
+                    "ORDER BY r.run_id",
+                    {"batch": batch_runs, "after": after},
+                )
+            ]
+        for run_id in run_ids:
+            with db.transaction():
+                # Under the lock a run stores with, so a run stored again meanwhile (which wrote
+                # its own rows) is seen as it is now.
+                _lock_persistence(db)
+                if not db.query_one(
+                    f"SELECT 1 AS due {_UNFILLED} AND r.run_id = :run_id", {"run_id": run_id}
+                ):
+                    continue
+                findings = db.query(
+                    f"SELECT {_STORED_FINDING} FROM alert_findings WHERE run_id = :run_id",
+                    {"run_id": run_id},
+                )
+                rows = build_icecream_alerts(run_id, findings)
+                if rows:
+                    write_icecream_alerts(db, run_id, rows)
+                    filled += 1
+                    log.info(
+                        "icecream.backfilled",
+                        "Filled {rows:,} Icecream rows of run {run}",
+                        rows=len(rows),
+                        run=run_id[:16],
+                    )
+        if len(run_ids) < batch_runs:
+            return filled
+        after = run_ids[-1]

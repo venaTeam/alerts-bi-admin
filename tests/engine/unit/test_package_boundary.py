@@ -24,6 +24,7 @@ def test_default_prompt_and_revision_graph_work_outside_the_checkout(
         ["run", "--team", "checkout-api", "--fake-llm"],
         ["db", "status"],
         ["db", "setup"],
+        ["icecream", "backfill"],
         ["weekly", "--dry-run"],
         ["weekly-status"],
         ["report", "--run-id", "example"],
