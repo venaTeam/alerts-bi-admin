@@ -13,7 +13,11 @@ _LOOKBACK_WEEKS = 3
 _MIN_EARLIER_WEEKS = 2
 _MIN_RETIRED = 2
 _WEEK = timedelta(days=7)
-_RULE_PATH = re.compile(r"/alerting/(?:grafana/)?([^/]+)/(?:view|edit)/?$")
+# The lookahead stops ".../alerting/grafana/view" reading "grafana" as a uid: the optional
+# prefix would otherwise give way and the word itself would match.
+_RULE_PATH = re.compile(
+    r"/alerting/(?!grafana/(?:view|edit)/?$)(?:grafana/)?([^/]+)/(?:view|edit)/?$"
+)
 
 
 def v1_rule_key_of(application: str, alert_rule_url: str | None) -> str:
