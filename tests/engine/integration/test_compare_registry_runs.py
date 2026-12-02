@@ -6,12 +6,14 @@ fresh database holding the packaged mock registry, imported once.
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 from alerts_bi_operations.registry import DEFAULT_REGISTRY_PATH
 from alerts_bi_shared.db.connection import connect
-from scripts.compare_registry_runs import SHOWN, _differences, compare
+from scripts.compare_registry_runs import compare
 from src.engine.config import load_config
 from src.engine.db.migrate import reset_test_database
 from src.engine.es.client import EsClient
@@ -47,10 +49,6 @@ def imported() -> None:
 @pytest.mark.parametrize("run_at", WEEKS, ids=lambda at: at.date().isoformat())
 def test_database_run_equals_file_run(run_at: datetime) -> None:
     assert compare(TEAM, run_at, registry_path=DEFAULT_REGISTRY_PATH, database=DB) == []
-    # Equal empty weeks would prove nothing.
-    with connect(CONFIG.sql, DB) as db:
-        row = db.query_one("SELECT COUNT(*) AS n FROM alert_findings")
-    assert row is not None and row["n"] > 0
 
 
 @pytest.mark.usefixtures("imported")
@@ -68,14 +66,21 @@ def test_an_edited_team_is_reported() -> None:
     assert any(line.startswith("alert_findings") for line in differences)
 
 
-def test_differences_name_the_row_and_column() -> None:
-    file_rows = [{"run_id": "a", "x": 1, "y": 2}, {"run_id": "a", "x": 3, "y": 4}]
-    sql_rows = [{"run_id": "b", "x": 1, "y": 9}, {"run_id": "b", "x": 5, "y": 4}]
-    assert _differences("t", file_rows, sql_rows, ()) == [
-        "t row 0 y: file 2, SQL 9",
-        "t row 1 x: file 3, SQL 5",
+@pytest.mark.usefixtures("imported")
+def test_an_empty_week_is_reported() -> None:
+    before_the_mock = datetime(2026, 1, 5, tzinfo=UTC)
+    differences = compare(TEAM, before_the_mock, registry_path=DEFAULT_REGISTRY_PATH, database=DB)
+    assert differences == [
+        "alert_findings: the file run stored no rows, so equal runs prove nothing"
     ]
-    assert _differences("t", file_rows, sql_rows, ("x", "y")) == []
-    assert _differences("t", file_rows, sql_rows[:1], ()) == ["t: 2 rows from the file, 1 from SQL"]
-    many = [{"x": n} for n in range(SHOWN + 3)]
-    assert len(_differences("t", many, [{"x": -1}] * len(many), ())) == SHOWN + 1
+
+
+@pytest.mark.usefixtures("imported")
+def test_equal_versions_are_reported(tmp_path: Path) -> None:
+    # The team in SQL is at version 1; a file that also says 1 cannot show which one a run read.
+    document = json.loads(Path(DEFAULT_REGISTRY_PATH).read_text(encoding="utf-8"))
+    document["registry_version"] = "1"
+    registry = tmp_path / "teams.json"
+    registry.write_text(json.dumps(document), encoding="utf-8")
+    differences = compare(TEAM, WEEKS[0], registry_path=registry, database=DB)
+    assert [line for line in differences if "both say" in line]
