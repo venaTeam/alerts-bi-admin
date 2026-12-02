@@ -666,6 +666,10 @@ def _build_finding_row(
         "fire_pattern": identity.fire_pattern,
         "max_episode_firing_rows": identity.max_episode_firing_rows,
         "open_since": None if identity.open_since is None else _naive(identity.open_since),
+        # Not columns of alert_findings: persistence keeps only its declared columns, and the
+        # per-run alert table reads these two.
+        "cycles": identity.cycles,
+        "active_seconds": identity.active_seconds,
         # NULL with no panel; otherwise true when any row of the identity is unseen.
         "unseen": unseen,
     }

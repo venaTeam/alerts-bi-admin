@@ -24,7 +24,7 @@ from ..suppression.evaluate import LeafOutcome, PanelInterpretation
 from ..suppression.stream import SuppressionSummary
 from .streaming import IdentityDay, SchemaAccumulator, ScopeDay, StreamIdentity
 
-FORMAT = 1
+FORMAT = 2
 
 
 def source_hash(config: AppConfig) -> str:

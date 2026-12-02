@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from alerts_bi_shared.catalogs import (
     R6_API_MIN_SPAN,
@@ -30,6 +30,10 @@ class FiringAccumulator:
     current: int = 0
     max_episode: int = 0
     open_since: datetime | None = None
+    last_fire: datetime | None = None
+    cycle_count: int = 0
+    active: timedelta = timedelta()
+    """Active time of the cycles already closed; the open one is added by ``finish``."""
     cycles: deque[datetime] = field(default_factory=deque)
     max_cycles: int = 0
 
@@ -59,6 +63,8 @@ class FiringAccumulator:
         if self.pending_fires:
             if self.current == 0:
                 self.open_since = at
+                self.cycle_count += 1
+            self.last_fire = at
             self.current += self.pending_fires
             self.max_episode = max(self.max_episode, self.current)
         while self.cycles and at - self.cycles[0] >= R6_FLAP_WINDOW:
@@ -67,9 +73,16 @@ class FiringAccumulator:
             if self.current:
                 self.cycles.append(at)
                 self.max_cycles = max(self.max_cycles, len(self.cycles))
+                self.active += self._open_active()
             self.current = 0
             self.open_since = None
         self.pending_fires = self.pending_clears = 0
+
+    def _open_active(self) -> timedelta:
+        """First to last firing row of the open cycle; zero when none is open."""
+        if self.open_since is None or self.last_fire is None:
+            return timedelta()
+        return self.last_fire - self.open_since
 
     def finish(self, provider: str | None) -> FiringFacts:
         self._flush()
@@ -99,4 +112,6 @@ class FiringAccumulator:
             span,
             rate,
             pattern,
+            self.cycle_count,
+            int((self.active + self._open_active()).total_seconds()),
         )

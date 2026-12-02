@@ -87,6 +87,10 @@ class EvaluatedIdentity:
     """Most firing rows in any one episode (R6 fact)."""
     open_since: datetime | None = None
     """First firing row of the open episode when the last row is firing (R6 fact)."""
+    cycles: int = 0
+    """Firing cycles: a firing row opens one while none is open, a clear ends it."""
+    active_seconds: int = 0
+    """Seconds from each cycle's first to its last firing row, summed."""
 
 
 @dataclass(slots=True)
@@ -184,6 +188,8 @@ def evaluate_rows(rows: Sequence[AlertRecord], window_end: datetime) -> Evaluati
             fire_pattern=facts.pattern,
             max_episode_firing_rows=facts.max_episode_firing_rows,
             open_since=facts.open_since,
+            cycles=facts.cycles,
+            active_seconds=facts.active_seconds,
         )
 
     return Evaluation(rows=evaluated, identities=identities)
