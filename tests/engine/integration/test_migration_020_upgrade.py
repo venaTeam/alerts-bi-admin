@@ -74,10 +74,12 @@ def test_020_adds_operator_columns_and_keeps_every_review(monkeypatch: pytest.Mo
         "022_long_key_fields",
         "023_teams",
         "024_icecream_alerts",
+        "025_web_sessions",
+        "026_rule_migrations",
     ]
 
     with connect(CONFIG.sql, DB) as db:
-        assert migrations.current_revision(db) == "024_icecream_alerts"
+        assert migrations.current_revision(db) == "026_rule_migrations"
         check_schema(db)
         after = _reviews(db)
         # Every earlier column keeps its value and position; the two new ones come last.

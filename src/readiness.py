@@ -79,6 +79,14 @@ REQUIRED_COLUMNS: dict[str, str] = {
         "severity, rule_uid, rule_url, problem_mask, checked, cycles, events, active_seconds, "
         "first_seen, last_seen"
     ),
+    "web_sessions": (
+        "id_hash, login, user_id, org_role, teams, created_at, last_used_at, last_verified_at"
+    ),
+    "rule_migrations": (
+        "id, original_uid, original_title, created_uid, created_title, folder_uid, "
+        "deleted_original, created_via, migrated_by, migrated_at, team_id, source, source_id"
+    ),
+    "rule_migration_seed_scans": "folder_uid, seeded_at, pairs_found",
 }
 
 
@@ -100,6 +108,8 @@ def check_schema(db: Database) -> None:
         "022_long_key_fields",
         "023_teams",
         "024_icecream_alerts",
+        "025_web_sessions",
+        "026_rule_migrations",
     ):
         if (
             db.query_one(
