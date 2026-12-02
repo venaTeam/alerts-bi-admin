@@ -20,10 +20,8 @@ from fastapi import HTTPException, status
 from ..config import ApiSettings, AppConfig
 from ..db.repositories import get_latest_run, persist_run
 from ..es.client import EsClient
-from ..llm.anthropic_client import AnthropicLlmClient
-from ..llm.client import LlmClient
+from ..llm.client import ClosableLlmClient, LlmClient
 from ..llm.fake import FakeLlmClient
-from ..llm.openai_client import OpenAiLlmClient
 from ..run.orchestrator import RunSummary, execute_run, select_llm_client
 from ..weekly.plan import latest_week_end as latest_week_end
 from ..weekly.runner import WeeklyBusy as WeeklyBusy
@@ -114,8 +112,8 @@ def select_client(config: AppConfig, mode: LlmMode) -> tuple[LlmClient | None, s
 
 
 def close_client(client: LlmClient | None) -> None:
-    if isinstance(client, OpenAiLlmClient | AnthropicLlmClient):
-        client.client.close()
+    if isinstance(client, ClosableLlmClient):
+        client.close()
 
 
 def execute_request(

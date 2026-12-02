@@ -28,7 +28,6 @@ from ..db.llm_audit import SqlLlmJournal
 from ..db.repositories import PersistencePayload, find_verdicts
 from ..domain.normalize import AlertRecord
 from ..es.client import EsClient
-from ..llm.anthropic_client import AnthropicLlmClient
 from ..llm.assess import AssessmentOutcome, assess_alerts, mark_all_unassessed
 from ..llm.client import LlmClient
 from ..llm.openai_client import OpenAiLlmClient
@@ -105,6 +104,14 @@ def select_llm_client(config: AppConfig, use_llm: bool) -> tuple[LlmClient | Non
     if not config.llm.enabled:
         return None, "LLM assessment is disabled by configuration (LLM_ENABLED)"
     if config.llm.provider == "anthropic":
+        # Imported here so installs without the optional SDK (the production image) still load.
+        try:
+            from ..llm.anthropic_client import AnthropicLlmClient
+        except ImportError as exc:
+            raise ValueError(
+                "LLM_PROVIDER=anthropic needs the anthropic package, which is not installed; "
+                "install it with: poetry sync --with anthropic"
+            ) from exc
         return AnthropicLlmClient(config.llm), None
     return OpenAiLlmClient(config.llm), None
 

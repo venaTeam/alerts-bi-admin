@@ -73,6 +73,9 @@ class AnthropicLlmClient:
             max_retries=0,
         )
 
+    def close(self) -> None:
+        self.client.close()
+
     def complete(
         self, *, system_prompt: str, request_text: str, batch_id: str, attempt: int
     ) -> Completion:

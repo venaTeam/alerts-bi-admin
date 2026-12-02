@@ -132,6 +132,9 @@ The application uses setuptools for its `src` to `alerts_bi_admin` mapping and
 migration compatibility bridge; Poetry's root editable installer cannot preserve that
 mapping. `poetry build` uses the declared setuptools backend. Docker builds and installs
 the app and both library wheels for a non-editable production environment.
+The Anthropic SDK (`LLM_PROVIDER=anthropic`, local runs) lives in the `anthropic` dependency
+group: a plain `poetry sync` installs it, the image's `--only main` does not, and selecting
+the provider without it fails with a message naming `poetry sync --with anthropic`.
 Use `poetry check --lock` to check the lockfile. Current service commands are in this
 README; the pinned `docs/upstream/` snapshot retains its historical tooling examples.
 
