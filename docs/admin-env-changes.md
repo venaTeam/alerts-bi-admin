@@ -55,7 +55,7 @@ ADMIN_REGISTRY_PATH=config/teams.json
 
 | Variable | Behavior after this change |
 | --- | --- |
-| `ADMIN_REGISTRY_PATH` | Used by the listener, `registry check`, `run`, `weekly`, `weekly-status`, and the scale probe. When unset or empty, service commands retain their packaged default registry; the scale probe retains its repository `config/teams.json`. |
+| `ADMIN_REGISTRY_PATH` | Used by the listener, `registry check`, `run`, `weekly`, `weekly-status`, and the scale probe. When unset or empty, teams come from SQL (migration 023; load them once with `teams import --registry <file>`). Setting it forces that file instead of SQL, which is meant only for the compare tool and local runs; the scale probe retains its repository `config/teams.json`. |
 | `ADMIN_OUT_DIR` | Removed 2026-10-17, with `API_OUT_DIR`. Runs and weekly jobs write no files; CSV downloads render from SQL. Remove it from existing configuration; it is ignored. |
 
 An explicit `--registry` overrides `ADMIN_REGISTRY_PATH`. File exports are explicit:

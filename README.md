@@ -68,7 +68,7 @@ Weekly jobs retain
 the Monday UTC windows, SQL schedule lock, health gate, catch-up and publication policy.
 Run exactly one weekly scheduler. Operator commands support `--database`, while the listener additionally
 supports `ADMIN_DATABASE`. Teams are read from SQL (migration 023): import
-`config/teams.json` once with `teams import`. Each run records its team's own version and a hash
+`config/teams.json` once with `teams import --registry <file>` (the path is required). Each run records its team's own version and a hash
 of that team's entry alone. An explicit `--registry` or `ADMIN_REGISTRY_PATH` forces a file
 instead; the listener, registry check, manual runs, weekly jobs and weekly status all honor it.
 Runs and weekly jobs write no files: the three CSV downloads render from SQL on request.

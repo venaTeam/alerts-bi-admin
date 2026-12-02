@@ -65,6 +65,25 @@ def test_registry_check_accepts_shared_operators_and_non_slug_ids(
     assert not output.err
 
 
+def test_teams_import_requires_a_registry_and_writes_nothing(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No default: the packaged mock teams would be imported once and could never be undone."""
+
+    def no_connection(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("teams import opened a database connection")
+
+    monkeypatch.delenv("ADMIN_REGISTRY_PATH", raising=False)
+    monkeypatch.setattr("src.cli.connect", no_connection)
+
+    with pytest.raises(SystemExit) as exc:
+        main(["teams", "import"])
+
+    output = capsys.readouterr()
+    assert exc.value.code == 2
+    assert "usage:" in output.err and "--registry" in output.err and not output.out
+
+
 def test_teams_import_prints_the_count_and_exits_1_on_a_refusal(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

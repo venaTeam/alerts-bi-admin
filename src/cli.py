@@ -101,7 +101,8 @@ def build_parser() -> argparse.ArgumentParser:
     teams_import = teams_subparsers.add_parser(
         "import", help="copy the registry file into SQL; refused once any team is there"
     )
-    teams_import.add_argument("--registry", help="registry path; default config/teams.json")
+    # Required: a default would copy the packaged mock teams, and the import runs only once.
+    teams_import.add_argument("--registry", required=True, help="registry file to copy into SQL")
     teams_import.add_argument("--database", help="target database; default SQL_DATABASE")
 
     add_commands(subparsers)
@@ -255,8 +256,7 @@ def _command_teams(args: argparse.Namespace, config: AdminConfig) -> int:
     from .engine.db.teams import TeamsImportRefused, import_registry
 
     try:
-        registry_path = args.registry or read_str("ADMIN_REGISTRY_PATH") or None
-        loaded = load_registry(registry_path) if registry_path else load_registry()
+        loaded = load_registry(args.registry)
         with connect(config.sql, _target_database(args, config)) as db:
             # No operator names are recorded; the trail says only that the file was imported.
             count = import_registry(db, loaded, actor="import")
