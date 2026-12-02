@@ -14,6 +14,7 @@ from typing import Any, Final
 from alerts_bi_shared.db.connection import Database
 from alerts_bi_shared.insights.estimate import rule_uid_of
 
+from ..rules.text import normalize_field_value
 from .bulk import insert_rows
 
 COLUMNS: Final = (
@@ -116,7 +117,8 @@ def build_icecream_alerts(
     stored finding, which does not keep them."""
     rows = []
     for finding in findings:
-        if finding.get("provider") != "grafana":
+        # The same reading of the provider as R4, so "Grafana" is Grafana here too.
+        if normalize_field_value(finding.get("provider")) != "grafana":
             continue
         schema, application, key_field = (
             finding["alert_schema"],

@@ -82,9 +82,14 @@ def test_a_row_carries_the_finding_and_its_run() -> None:
     }
 
 
-@pytest.mark.parametrize("provider", ["api", "", None, "Grafana", "prometheus"])
+@pytest.mark.parametrize("provider", ["api", "", None, "prometheus", "grafana-api"])
 def test_only_grafana_alerts_give_a_row(provider: str | None) -> None:
     assert build_icecream_alerts(RUN, [finding(provider=provider)]) == []
+
+
+@pytest.mark.parametrize("provider", ["Grafana", " grafana ", "GRAFANA"])
+def test_the_provider_is_read_as_rule_r4_reads_it(provider: str) -> None:
+    assert len(build_icecream_alerts(RUN, [finding(provider=provider)])) == 1
 
 
 def test_other_providers_are_dropped_beside_grafana_ones() -> None:
