@@ -120,7 +120,8 @@ admin_job() {  # usage: admin_job <job-name> <alerts-bi-admin arguments...>
 ```
 
 `admin_job` needs `alerts-bi-config`, `alerts-bi-secrets` and `alerts-bi-registry` to exist. Its
-commands read the mounted `teams.json` (`ADMIN_REGISTRY_PATH`); in the pod they read SQL.
+commands read teams from SQL, as the pod does; only a command given
+`--registry /etc/alerts-bi/teams.json` reads the mounted file.
 
 ## 3. Values you supply
 
@@ -250,7 +251,7 @@ oc create secret generic alerts-bi-admin-secrets -n "$NS" --from-literal=ADMIN_S
 
 ```bash
 oc create configmap alerts-bi-registry -n "$NS" --from-file=teams.json="$VALUES_DIR/teams.json" --dry-run=client -o yaml | oc apply -n "$NS" -f -
-admin_job alerts-bi-registry-check registry check
+admin_job alerts-bi-registry-check registry check --registry /etc/alerts-bi/teams.json
 ```
 
 Expect `registry <version> is valid: <n> teams` followed by one line per team, and
@@ -308,7 +309,7 @@ registry`.
 **Import.** After the deployment has rolled out (the init container has applied 023):
 
 ```bash
-admin_job alerts-bi-teams-import teams import
+admin_job alerts-bi-teams-import teams import --registry /etc/alerts-bi/teams.json
 ```
 
 Expect `imported <n> teams` and `succeeded=1`. The import writes all teams or none. It is
@@ -322,7 +323,7 @@ new job name.
 **Check.** The same command prints the file's teams (in a Job) and SQL's teams (in the pod):
 
 ```bash
-admin_job alerts-bi-registry-check registry check
+admin_job alerts-bi-registry-check registry check --registry /etc/alerts-bi/teams.json
 oc exec -n "$NS" deploy/alerts-bi-admin -c admin -- alerts-bi-admin registry check
 ```
 

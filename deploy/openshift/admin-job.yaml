@@ -1,6 +1,8 @@
 # OpenShift Template for one alerts-bi-admin command run once as a Job, for example
-# `db status`, `weekly --dry-run`, `weekly-status`, `registry check` or the maintenance
-# migration `db setup`. It uses the same image, configuration and registry as admin.yaml.
+# `db status`, `weekly --dry-run`, `weekly-status`, `teams import` or the maintenance
+# migration `db setup`. It uses the same image and configuration as admin.yaml, and reads teams
+# from SQL like it. The registry file is mounted at /etc/alerts-bi/teams.json only for the
+# commands given `--registry /etc/alerts-bi/teams.json` (`teams import`, the file's `registry check`).
 #
 # Do not edit values here. Render with the same values file as admin.yaml plus two parameters:
 #   oc process -f admin-job.yaml --param-file <values.env> --ignore-unknown-parameters \
@@ -14,7 +16,7 @@ kind: Template
 metadata:
   name: alerts-bi-admin-job
   annotations:
-    description: One alerts-bi-admin command run once with the admin image, configuration and registry.
+    description: One alerts-bi-admin command run once with the admin image and configuration; teams come from SQL.
 objects:
   - apiVersion: batch/v1
     kind: Job
@@ -42,9 +44,6 @@ objects:
               image: "${ADMIN_IMAGE}"
               command: ["/bin/sh", "-ec"]
               args: ["exec alerts-bi-admin ${JOB_COMMAND}"]
-              env:
-                # Commands without --registry read the mounted production registry, not the packaged mock one.
-                - {name: ADMIN_REGISTRY_PATH, value: /etc/alerts-bi/teams.json}
               envFrom:
                 - configMapRef: {name: alerts-bi-config}
                 - secretRef: {name: alerts-bi-secrets}

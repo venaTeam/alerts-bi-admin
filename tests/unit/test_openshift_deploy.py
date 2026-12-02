@@ -165,6 +165,15 @@ def test_admin_starts_without_configmap() -> None:
     objects, _ = _template("admin.yaml")
     for absent in ("alerts-bi-registry", "--registry", "ADMIN_REGISTRY_PATH", "name: registry"):
         assert absent not in objects, absent
+    # A Job reads teams from SQL too; only a command given --registry reads the mounted file.
+    job, _ = _template("admin-job.yaml")
+    assert "ADMIN_REGISTRY_PATH" not in job
+    assert "{name: registry, mountPath: /etc/alerts-bi, readOnly: true}" in job
+    runbook = (DEPLOY / "README.md").read_text("utf-8")
+    for command in ("teams import", "registry check"):
+        jobs = re.findall(rf"^admin_job \S+ {command}.*$", runbook, flags=re.MULTILINE)
+        assert jobs, command
+        assert all(j.endswith(" --registry /etc/alerts-bi/teams.json") for j in jobs), jobs
 
 
 def test_the_init_container_runs_the_integration_tested_setup_command() -> None:

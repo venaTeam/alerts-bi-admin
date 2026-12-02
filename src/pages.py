@@ -1473,15 +1473,22 @@ def operators_panel(
     Design "Team operators on the team page" (2026-10-21).
     """
     entry = next((team for team in teams if team.team_id == team_id), None)
+    # Compared with the snapshot, which names only the first v2 operator.
     current: Operators | None = (entry.v1_operators, entry.v2_operator) if entry else None
-    shown = current or frozen
+    if entry is not None:
+        shown: tuple[tuple[str, ...], tuple[str, ...]] | None = (
+            entry.v1_operators,
+            entry.v2_operators,
+        )
+    else:
+        shown = (frozen[0], (frozen[1],) if frozen[1] else ()) if frozen else None
     notes = []
     if entry is None:
         notes.append(
             "This team is not in the current registry."
             + (" These are the operators the selected week ran with." if frozen else "")
         )
-    elif not entry.v1_operators and not entry.v2_operator:
+    elif not entry.v1_operators and not entry.v2_operators:
         notes.append(
             "This team has no operators in the registry, so a run finds no alerts for it. "
             "Add its v1 operators or v2 operator to the team registry."
@@ -1502,7 +1509,7 @@ def operators_panel(
     if entry is not None:
         # The v1 and v2 schemas are separate sources, so an operator is shared only within one.
         listed_by = [(op, "v1") for op in dict.fromkeys(entry.v1_operators)]
-        listed_by += [(entry.v2_operator, "v2")] if entry.v2_operator else []
+        listed_by += [(op, "v2") for op in dict.fromkeys(entry.v2_operators)]
         for operator, schema in listed_by:
             others = [
                 team.display_name
@@ -1511,7 +1518,7 @@ def operators_panel(
                 and (
                     operator in team.v1_operators
                     if schema == "v1"
-                    else operator == team.v2_operator
+                    else operator in team.v2_operators
                 )
             ]
             if others:
@@ -1526,8 +1533,10 @@ def operators_panel(
             '<dl class="abi-ops">'
             f"<div><dt>v1 operators ({len(v1):,})</dt><dd>"
             + (_operator_chips(v1) if v1 else '<span class="abi-chip none">None</span>')
-            + "</dd></div><div><dt>v2 operator</dt><dd>"
-            + (_operator_chips([v2]) if v2 else '<span class="abi-chip none">Not set yet</span>')
+            + "</dd></div><div><dt>"
+            + (f"v2 operators ({len(v2):,})" if len(v2) > 1 else "v2 operator")
+            + "</dt><dd>"
+            + (_operator_chips(v2) if v2 else '<span class="abi-chip none">Not set yet</span>')
             + "</dd></div></dl>"
         )
     return (
