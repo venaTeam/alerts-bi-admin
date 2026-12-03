@@ -1,9 +1,10 @@
 """Load the Icecream mock's six sample teams into SQL, through admin's own functions.
 
-``python scripts/load_icecream_sample.py --sample <mock_teams.json> [--big-week N]``
+``python scripts/load_icecream_sample.py --sample <mock_teams.json> [--big-week N]
+[--grafana-url URL]``
 
 The sample is the mock's invented data (icecream-backend ``local/sample/mock_teams.json``). For each
-team the loader clears the team's earlier rows, writes the team (``import_registry``), six published
+team the loader clears the team's earlier rows (its ``team_changes`` too), writes the team (``import_registry``), six published
 weeks (``persist_run`` plus the rows Icecream reads), and the registry rows of its migrated rules.
 
 Runs on the database of ``SQL_*``, and refuses any but the configured test database
@@ -14,6 +15,9 @@ already have. A sample with another team id is refused too (exit 2).
 Not one transaction for a team: ``persist_run``, ``delete_run`` and ``import_registry`` each commit
 their own. A week is invisible until its rows and publication commit together, and a team is
 cleared before it is written, so a load that stops half-way is repaired by running it again.
+
+``--grafana-url`` is the Grafana the alerts' ``rule_url`` links point at; the sample's own
+``grafana`` (an example host) when it is not given.
 
 Prints step names and counts only.
 """
@@ -202,6 +206,8 @@ def _earlier_week(
         raise ValueError(
             f"{team['id']} week {week}: {h['rl']} rules cannot fire in {h['v1a']} alerts"
         )
+    if h["v1a"] and not h["rl"]:
+        raise ValueError(f"{team['id']} week {week}: {h['v1a']} v1 alerts and no rule fired them")
     titles = {r["uid"]: r["title"] for r in team["rules"].values()}
     severities = {r["uid"]: r["obs"].get("severity") for r in team["rules"].values()}
     apps = sorted({a["app"] for a in team["alerts"]})
@@ -296,7 +302,9 @@ def _clear(db: Database, team_id: str) -> None:
         delete_run(db, run_id)
     with db.transaction():
         db.execute("DELETE FROM rule_migrations WHERE team_id = :t", {"t": team_id})
-        for table in ("team_folders", "team_operators", "teams"):
+        # team_changes has no foreign key (its history outlives a team) and no trigger, so the
+        # sample teams' rows go with them: `up` would otherwise add one for each load.
+        for table in ("team_changes", "team_folders", "team_operators", "teams"):
             db.execute(f"DELETE FROM {table} WHERE team_id = :t", {"t": team_id})
 
 
@@ -356,9 +364,15 @@ def _allowed(config: SqlConfig) -> bool:
     return config.database == config.test_database and "test" in config.database.lower()
 
 
-def load(db: Database, sample: dict[str, Any], *, big_week: int | None = None) -> None:
+def load(
+    db: Database,
+    sample: dict[str, Any],
+    *,
+    big_week: int | None = None,
+    grafana_url: str | None = None,
+) -> None:
     _check(sample, big_week)
-    grafana = sample["grafana"]
+    grafana = (grafana_url or sample["grafana"]).rstrip("/")
     for team in sample["teams"]:
         _clear(db, team["id"])
         loaded = _registry(team)
@@ -398,6 +412,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--big-week", type=_positive, help="alerts in Data Pipelines' latest week (at least 1)"
     )
+    parser.add_argument(
+        "--grafana-url", help="the Grafana the alert links point at (default: the sample's)"
+    )
     args = parser.parse_args(argv)
     load_dotenv()
     config = load_sql_config()
@@ -415,7 +432,7 @@ def main(argv: list[str] | None = None) -> int:
         print(STRANGER_TEAM, file=sys.stderr)
         return 2
     with connect(config) as db:
-        load(db, sample, big_week=args.big_week)
+        load(db, sample, big_week=args.big_week, grafana_url=args.grafana_url)
     return 0
 
 

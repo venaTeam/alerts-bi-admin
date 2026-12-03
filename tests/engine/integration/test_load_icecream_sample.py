@@ -1,15 +1,18 @@
 """The sample loader writes the mock's six teams so Icecream's views show the mock's numbers.
 
 Real SQL Server, ``alerts_bi_test``. The sample is the icecream-backend's ``mock_teams.json``: the
-sibling worktree by default, or the file ``ICECREAM_SAMPLE`` names. Without it the tests skip, and
-say so.
+file ``ICECREAM_SAMPLE`` names, or else the one in the ``icecream-backend`` checkout next to this
+one (a worktree's, two folders up). A file ``ICECREAM_SAMPLE`` names that is missing fails the tests;
+with the variable unset and no default file they skip, and say so.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import sys
 from collections.abc import Iterator
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -31,22 +34,37 @@ pytestmark = pytest.mark.integration
 
 CONFIG = load_config()
 ROOT = Path(__file__).resolve().parents[3]
-SAMPLE = Path(
-    os.environ.get(
-        "ICECREAM_SAMPLE",
-        ROOT.parent / "icecream-backend-local" / "local" / "sample" / "mock_teams.json",
-    )
-)
+
+
+def _default_sample() -> Path:
+    """The ``icecream-backend`` main checkout's file: a sibling of this checkout, or of the
+    ``worktrees`` folder it is in."""
+    for folder in (ROOT.parent, ROOT.parent.parent):
+        found = folder / "icecream-backend" / "local" / "sample" / "mock_teams.json"
+        if found.exists():
+            break
+    return found
+
+
+SAMPLE = Path(os.environ.get("ICECREAM_SAMPLE") or _default_sample())
 LATEST = datetime(2026, 11, 23)
 TEAMS = ("checkout", "payments", "batch", "data", "identity", "mobile")
 
 
-@pytest.fixture(scope="module")
-def sample() -> dict[str, Any]:
+def _read_sample() -> dict[str, Any]:
     if not SAMPLE.exists():
-        pytest.skip(f"the sample file is missing: {SAMPLE} (set ICECREAM_SAMPLE)")
+        message = f"the sample file is missing: {SAMPLE} (set ICECREAM_SAMPLE)"
+        # A file that was named and is not there is a mistake, not a reason to skip the whole file.
+        if os.environ.get("ICECREAM_SAMPLE"):
+            pytest.fail(message)
+        pytest.skip(message)
     data: dict[str, Any] = json.loads(SAMPLE.read_text(encoding="utf-8"))
     return data
+
+
+@pytest.fixture(scope="module")
+def sample() -> dict[str, Any]:
+    return _read_sample()
 
 
 @pytest.fixture(scope="module")
@@ -81,6 +99,7 @@ def _counts(db: Database) -> dict[str, int]:
     counts = {t: int(_one(db, f"SELECT COUNT(*) AS n FROM {t}")["n"]) for t in tables}
     counts["rule_migrations"] = int(_one(db, "SELECT COUNT(*) AS n FROM rule_migrations")["n"])
     counts["published"] = int(_one(db, "SELECT COUNT(*) AS n FROM icecream_weeks")["n"])
+    counts["team_changes"] = int(_one(db, "SELECT COUNT(*) AS n FROM team_changes")["n"])
     return counts
 
 
@@ -271,6 +290,7 @@ def _bystander(db: Database) -> dict[str, int]:
         "findings": ("SELECT COUNT(*) AS n FROM alert_findings WHERE run_id = :run", run),
         "rows": ("SELECT COUNT(*) AS n FROM run_icecream_alerts WHERE run_id = :run", run),
         "migrations": ("SELECT COUNT(*) AS n FROM rule_migrations WHERE team_id = 'bystander'", {}),
+        "changes": ("SELECT COUNT(*) AS n FROM team_changes WHERE team_id = 'bystander'", {}),
         "unowned": ("SELECT COUNT(*) AS n FROM rule_migrations WHERE team_id IS NULL", {}),
     }
     return {name: int(_one(db, sql, **params)["n"]) for name, (sql, params) in queries.items()}
@@ -279,7 +299,7 @@ def _bystander(db: Database) -> dict[str, int]:
 def test_load_twice_same_counts(db: Database, sample: dict[str, Any]) -> None:
     _add_bystander(db)
     untouched = dict.fromkeys(("teams", "operators", "folders", "runs", "findings", "rows"), 1)
-    untouched |= {"migrations": 1, "unowned": 1}
+    untouched |= {"migrations": 1, "unowned": 1, "changes": 1}
     before = _counts(db)
     assert _bystander(db) == untouched
 
@@ -328,6 +348,74 @@ def test_big_week(db: Database, sample: dict[str, Any]) -> None:
     finally:
         load(db, sample)
     assert _latest(db, "data")["n"] == 221
+
+
+def test_load_keeps_one_team_change_for_each_sample_team(
+    db: Database, sample: dict[str, Any]
+) -> None:
+    # import_registry writes a row; clearing the team first keeps `up` from adding one each time.
+    for _ in range(2):
+        load(db, sample)
+        changes = db.query(
+            "SELECT team_id, COUNT(*) AS n FROM team_changes WHERE changed_by = :a GROUP BY team_id",
+            {"a": ACTOR},
+        )
+        assert {r["team_id"]: r["n"] for r in changes} == dict.fromkeys(TEAMS, 1)
+
+
+def test_grafana_url_points_the_alert_links_at_that_grafana(
+    db: Database, sample: dict[str, Any]
+) -> None:
+    local = "http://127.0.0.1:3400"
+    try:
+        load(db, sample, grafana_url=f"{local}/")
+        urls = [r["rule_url"] for r in db.query("SELECT rule_url FROM icecream_alerts")]
+        assert urls
+        assert all(u.startswith(f"{local}/alerting/grafana/") for u in urls)
+    finally:
+        load(db, sample)
+    assert _one(
+        db,
+        "SELECT COUNT(*) AS n FROM icecream_alerts WHERE rule_url LIKE :local",
+        local=f"{local}%",
+    ) == {"n": 0}
+
+
+def test_the_cli_passes_grafana_url_on(
+    sample: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[dict[str, Any]] = []
+    monkeypatch.setenv("SQL_DATABASE", "icecream_local")
+    monkeypatch.setattr(loader, "connect", lambda config: nullcontext("db"))
+    monkeypatch.setattr(loader, "load", lambda db, sample, **options: seen.append(options))
+
+    assert main(["--sample", str(SAMPLE), "--grafana-url", "http://127.0.0.1:3400"]) == 0
+    assert main(["--sample", str(SAMPLE)]) == 0
+
+    assert seen == [
+        {"big_week": None, "grafana_url": "http://127.0.0.1:3400"},
+        {"big_week": None, "grafana_url": None},  # the sample's own, as before
+    ]
+
+
+def test_a_week_with_alerts_and_no_rule_to_fire_them_names_the_team(sample: dict[str, Any]) -> None:
+    team = next(t for t in sample["teams"] if t["id"] == "checkout")
+    history = {**team["history"][0], "rl": 0}
+    assert history["v1a"] > 0
+    with pytest.raises(ValueError, match="checkout week 1: .* no rule"):
+        loader._earlier_week("r" * 64, "https://g", team, 1, history)
+
+
+def test_a_named_sample_that_is_missing_fails_and_an_unnamed_one_skips(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(sys.modules[__name__], "SAMPLE", tmp_path / "gone.json")
+    monkeypatch.delenv("ICECREAM_SAMPLE", raising=False)
+    with pytest.raises(pytest.skip.Exception, match="ICECREAM_SAMPLE"):
+        _read_sample()
+    monkeypatch.setenv("ICECREAM_SAMPLE", str(tmp_path / "gone.json"))
+    with pytest.raises(pytest.fail.Exception, match="gone.json"):
+        _read_sample()
 
 
 def test_a_sample_with_another_team_is_refused_before_anything_is_deleted(
