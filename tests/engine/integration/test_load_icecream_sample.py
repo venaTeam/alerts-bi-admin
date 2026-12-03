@@ -1,0 +1,264 @@
+"""The sample loader writes the mock's six teams so Icecream's views show the mock's numbers.
+
+Real SQL Server, ``alerts_bi_test``. The sample is the icecream-backend's ``mock_teams.json``: the
+sibling worktree by default, or the file ``ICECREAM_SAMPLE`` names. Without it the tests skip, and
+say so.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Iterator
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from alerts_bi_operations.registry import LoadedRegistry, TeamEntry
+from alerts_bi_shared.db.connection import Database, connect
+from scripts.load_icecream_sample import ACTOR, _phase, _seconds, load, main
+from src.engine.config import load_config
+from src.engine.db.migrate import reset_test_database
+from src.engine.db.teams import import_registry
+
+pytestmark = pytest.mark.integration
+
+CONFIG = load_config()
+ROOT = Path(__file__).resolve().parents[3]
+SAMPLE = Path(
+    os.environ.get(
+        "ICECREAM_SAMPLE",
+        ROOT.parent / "icecream-backend-local" / "local" / "sample" / "mock_teams.json",
+    )
+)
+LATEST = datetime(2026, 11, 23)
+TEAMS = ("checkout", "payments", "batch", "data", "identity", "mobile")
+
+
+@pytest.fixture(scope="module")
+def sample() -> dict[str, Any]:
+    if not SAMPLE.exists():
+        pytest.skip(f"the sample file is missing: {SAMPLE} (set ICECREAM_SAMPLE)")
+    data: dict[str, Any] = json.loads(SAMPLE.read_text(encoding="utf-8"))
+    return data
+
+
+@pytest.fixture(scope="module")
+def db(sample: dict[str, Any]) -> Iterator[Database]:
+    try:
+        reset_test_database(CONFIG.sql, CONFIG.sql.test_database)
+    except Exception as exc:  # pragma: no cover - environment dependent
+        pytest.skip(f"SQL Server is not reachable: {exc}")
+    with connect(CONFIG.sql, CONFIG.sql.test_database) as connection:
+        load(connection, sample)
+        yield connection
+
+
+def _one(db: Database, sql: str, **params: Any) -> dict[str, Any]:
+    row = db.query_one(sql, params)
+    assert row is not None
+    return row
+
+
+def _latest(db: Database, team: str, where: str = "1 = 1") -> dict[str, Any]:
+    return _one(
+        db,
+        "SELECT COUNT(*) AS n, SUM(cycles) AS cycles, SUM(events) AS events "
+        f"FROM icecream_alerts WHERE team_id = :team AND window_end = :end AND {where}",
+        team=team,
+        end=LATEST,
+    )
+
+
+def _counts(db: Database) -> dict[str, int]:
+    tables = ("teams", "team_operators", "team_folders", "runs", "run_icecream_alerts")
+    counts = {t: int(_one(db, f"SELECT COUNT(*) AS n FROM {t}")["n"]) for t in tables}
+    counts["rule_migrations"] = int(_one(db, "SELECT COUNT(*) AS n FROM rule_migrations")["n"])
+    counts["published"] = int(_one(db, "SELECT COUNT(*) AS n FROM icecream_weeks")["n"])
+    return counts
+
+
+def test_checkout_numbers(db: Database) -> None:
+    assert _latest(db, "checkout") == {"n": 13, "cycles": 107, "events": 1164}
+
+
+def test_data_pipelines_221(db: Database) -> None:
+    assert _latest(db, "data")["n"] == 221
+
+
+def test_history_totals(db: Database) -> None:
+    week = _one(
+        db,
+        "SELECT SUM(CASE WHEN alert_schema = 'v1' THEN 1 ELSE 0 END) AS v1a, "
+        "SUM(CASE WHEN alert_schema = 'v1' THEN cycles ELSE 0 END) AS v1c, "
+        "COUNT(DISTINCT CASE WHEN alert_schema = 'v1' THEN rule_uid END) AS rl "
+        "FROM icecream_alerts WHERE team_id = 'checkout' AND window_end = '2026-11-09'",
+    )
+    assert week == {"v1a": 13, "v1c": 112, "rl": 6}
+
+
+def test_every_history_row_is_met(db: Database, sample: dict[str, Any]) -> None:
+    for team in sample["teams"]:
+        for i, h in enumerate(team["history"], start=1):
+            totals = _one(
+                db,
+                "SELECT "
+                + ", ".join(
+                    f"COALESCE(SUM(CASE WHEN alert_schema = '{s}' THEN {expr} END), 0) AS {s}{name}"
+                    for s in ("v1", "v2")
+                    for name, expr in (("a", "1"), ("c", "cycles"), ("e", "events"))
+                )
+                + ", COUNT(DISTINCT CASE WHEN alert_schema = 'v1' THEN rule_uid END) AS rl, "
+                "SUM(CASE WHEN alert_schema = 'v2' AND problem_mask = 0 AND checked = 1 "
+                "THEN 1 ELSE 0 END) AS v2ok "
+                "FROM icecream_alerts WHERE team_id = :team AND window_end = DATEADD(day, :back, :end)",
+                team=team["id"],
+                back=-7 * i,
+                end=LATEST,
+            )
+            assert {k: int(totals[k] or 0) for k in totals} == {
+                **{k: h[k] for k in ("v1a", "v1c", "v1e", "v2a", "v2c", "v2e", "rl")},
+                "v2ok": h["v2ok"],
+            }, (team["id"], i)
+
+
+def test_the_weeks_and_their_phases(db: Database, sample: dict[str, Any]) -> None:
+    for team in sample["teams"]:
+        phases = [
+            r["phase_derived"]
+            for r in db.query(
+                "SELECT r.phase_derived FROM icecream_weeks AS w JOIN runs AS r ON r.run_id = w.run_id "
+                "WHERE w.team_id = :team ORDER BY w.window_end DESC",
+                {"team": team["id"]},
+            )
+        ]
+        expected = (
+            [_phase(team["phaseIdx"]), *(_phase(h["phase"]) for h in team["history"])]
+            if team["alerts"]
+            else []
+        )
+        assert phases == expected, team["id"]
+    assert _phase(3) == "done"
+
+
+def test_batch_v1_critical_in_review(db: Database) -> None:
+    rows = db.query(
+        "SELECT problem_mask, alert_schema FROM icecream_alerts "
+        "WHERE team_id = 'batch' AND window_end = :end AND rule_uid = 'nightly-export'",
+        {"end": LATEST},
+    )
+    assert len(rows) == 2
+    assert all(r["alert_schema"] == "v1" and r["problem_mask"] & 4 for r in rows)
+
+
+def test_this_week_rows_carry_the_mocks_values(db: Database) -> None:
+    row = _one(
+        db,
+        "SELECT * FROM icecream_alerts WHERE team_id = 'checkout' AND window_end = :end "
+        "AND key_field = 'c1'",
+        end=LATEST,
+    )
+    # "Heartbeat" and "Hidden in panel", pattern "Stuck", not checked, "6 d 20 h".
+    assert row["problem_mask"] == 1 | 32 | 8
+    assert row["checked"] is False
+    assert row["rule_uid"] == "pg-disk-usage"
+    assert row["rule_url"] == "https://grafana.example.com/alerting/grafana/pg-disk-usage/view"
+    assert (row["cycles"], row["events"]) == (1, 342)
+    assert row["active_seconds"] == 6 * 86400 + 20 * 3600
+    assert (row["first_seen"], row["last_seen"]) == (
+        datetime(2026, 11, 16, 8, 12),
+        datetime(2026, 11, 22, 23, 40),
+    )
+
+
+def test_durations() -> None:
+    assert [_seconds(t) for t in ("6 d 20 h", "25 min", "1 h")] == [
+        6 * 86400 + 20 * 3600,
+        1500,
+        3600,
+    ]
+    with pytest.raises(ValueError, match="duration"):
+        _seconds("soon")
+
+
+def test_the_teams_and_their_folders(db: Database) -> None:
+    names = db.query(
+        "SELECT team_id FROM teams WHERE updated_by = :a ORDER BY team_id", {"a": ACTOR}
+    )
+    assert [r["team_id"] for r in names] == sorted(TEAMS)
+    folders = db.query(
+        "SELECT position, folder_uid FROM team_folders WHERE team_id = 'checkout' ORDER BY position"
+    )
+    assert [r["folder_uid"] for r in folders] == ["ckt-api", "ckt-db", "ckt-workers"]
+    operators = db.query(
+        "SELECT operator FROM team_operators WHERE team_id = 'checkout' AND [schema] = 'v2' "
+        "ORDER BY position"
+    )
+    assert [r["operator"] for r in operators] == ["Appchi - checkout", "Appchi - cart"]
+
+
+def test_registry_rows_in_their_weeks(db: Database) -> None:
+    row = _one(
+        db,
+        "SELECT * FROM rule_migrations WHERE team_id = 'checkout' "
+        "AND original_title = 'Payment error rate'",
+    )
+    assert row["migrated_at"] == datetime(2026, 11, 12, 12, 0)
+    assert (row["source"], row["created_via"], row["migrated_by"]) == (
+        "icecream",
+        "clone",
+        "noa.cohen",
+    )
+    assert (row["original_uid"], row["created_uid"]) == ("pay-err-rate", "pay-err-rate-v2")
+    week = _one(
+        db,
+        "SELECT window_end FROM icecream_weeks WHERE team_id = 'checkout' "
+        "AND window_start <= :at AND :at < window_end",
+        at=row["migrated_at"],
+    )
+    assert week["window_end"] == datetime(2026, 11, 16)
+
+
+def test_load_twice_same_counts(db: Database, sample: dict[str, Any]) -> None:
+    bystander = TeamEntry(
+        team_id="bystander", display_name="Bystander", v1_operators=("by",), v2_operators=()
+    )
+    import_registry(
+        db,
+        LoadedRegistry({"teams": []}, "x", "0" * 64, None, (bystander,)),
+        actor="test",
+        allow_existing=True,
+    )
+    before = _counts(db)
+    load(db, sample)
+    after = _counts(db)
+    assert after == before
+    assert after["published"] == 4 * 6
+    assert _latest(db, "checkout") == {"n": 13, "cycles": 107, "events": 1164}
+    assert _one(db, "SELECT COUNT(*) AS n FROM teams WHERE team_id = 'bystander'")["n"] == 1
+    assert _one(db, "SELECT COUNT(*) AS n FROM teams WHERE updated_by = :a", a=ACTOR) == {"n": 6}
+
+
+def test_big_week(db: Database, sample: dict[str, Any]) -> None:
+    try:
+        load(db, sample, big_week=50_000)
+        assert _latest(db, "data")["n"] == 50_000
+        assert _latest(db, "checkout")["n"] == 13
+        # Only the latest week is replaced.
+        assert _one(
+            db,
+            "SELECT COUNT(*) AS n FROM icecream_alerts WHERE team_id = 'data' "
+            "AND window_end = '2026-11-16'",
+        ) == {"n": 236 + 15}
+    finally:
+        load(db, sample)
+    assert _latest(db, "data")["n"] == 221
+
+
+def test_the_cli_refuses_a_database_that_is_not_disposable(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("SQL_DATABASE", "alerts_bi_dev")
+    assert main(["--sample", str(SAMPLE)]) == 2
+    assert "refusing" in capsys.readouterr().err

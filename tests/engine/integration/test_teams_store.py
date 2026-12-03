@@ -191,6 +191,26 @@ def test_import_refuses_second_import(db: Database, tmp_path: Path) -> None:
     assert [_count(db, t) for t in ("teams", "team_operators", "team_changes")] == before
 
 
+def test_allow_existing_adds_teams_to_a_filled_table_and_the_default_still_refuses(
+    db: Database, tmp_path: Path
+) -> None:
+    first = load_registry(_file(tmp_path / "a.json", _team("one")))
+    second = load_registry(_file(tmp_path / "b.json", _team("two")))
+    import_registry(db, first, actor="import")
+
+    with pytest.raises(TeamsAlreadyImported):
+        import_registry(db, second, actor="import")
+    assert _count(db, "teams") == 1
+
+    assert import_registry(db, second, actor="import", allow_existing=True) == 1
+    assert {t.team_id for t in load_registry_from_db(db).teams} == {"one", "two"}
+    # The name key still refuses a taken name, with allow_existing too.
+    with pytest.raises(DBAPIError):
+        import_registry(db, second, actor="import", allow_existing=True)
+    db.rollback()
+    assert _count(db, "teams") == 2
+
+
 def test_import_refuses_name_clash(db: Database) -> None:
     document = {
         "registry_version": "x",

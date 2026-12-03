@@ -97,8 +97,14 @@ def _differing_keys(file_entry: dict[str, Any], rebuilt: dict[str, Any]) -> tupl
     )
 
 
-def import_registry(db: Database, loaded: LoadedRegistry, *, actor: str) -> int:
-    """Write every team of the file into SQL, once. All or nothing; returns the team count."""
+def import_registry(
+    db: Database, loaded: LoadedRegistry, *, actor: str, allow_existing: bool = False
+) -> int:
+    """Write every team of the file into SQL, once. All or nothing; returns the team count.
+
+    ``allow_existing`` is for the local sample loader, which adds its own teams to a table that
+    holds others. The unique name key still refuses a name that is taken.
+    """
     now = datetime.now(UTC).replace(tzinfo=None)
     teams: list[dict[str, Any]] = []
     operators: list[dict[str, Any]] = []
@@ -138,7 +144,7 @@ def import_registry(db: Database, loaded: LoadedRegistry, *, actor: str) -> int:
 
     with db.transaction():
         row = db.query_one("SELECT COUNT(*) AS n FROM teams")
-        if row is not None and row["n"]:
+        if not allow_existing and row is not None and row["n"]:
             raise TeamsAlreadyImported
         by_key: dict[str, list[str]] = defaultdict(list)
         for team_row in teams:
