@@ -10,17 +10,22 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
+import scripts.load_icecream_sample as loader
 from alerts_bi_operations.registry import LoadedRegistry, TeamEntry
 from alerts_bi_shared.db.connection import Database, connect
-from scripts.load_icecream_sample import ACTOR, _phase, _seconds, load, main
+from scripts.load_icecream_sample import ACTOR, _allowed, _phase, _seconds, load, main
 from src.engine.config import load_config
 from src.engine.db.migrate import reset_test_database
+from src.engine.db.repositories import PersistencePayload, persist_run
 from src.engine.db.teams import import_registry
+
+from tests.engine.helpers.sql import sample_finding, sample_run
 
 pytestmark = pytest.mark.integration
 
@@ -220,24 +225,93 @@ def test_registry_rows_in_their_weeks(db: Database) -> None:
     assert week["window_end"] == datetime(2026, 11, 16)
 
 
-def test_load_twice_same_counts(db: Database, sample: dict[str, Any]) -> None:
-    bystander = TeamEntry(
+BYSTANDER_RUN = "e" * 64
+
+
+def _add_bystander(db: Database) -> None:
+    """Everything of a team the loader must leave alone: its row, operators, folder, a run with a
+    finding and its Icecream row, a registry row, and a registry row that belongs to no team."""
+    entry = TeamEntry(
         team_id="bystander", display_name="Bystander", v1_operators=("by",), v2_operators=()
     )
     import_registry(
         db,
-        LoadedRegistry({"teams": []}, "x", "0" * 64, None, (bystander,)),
+        LoadedRegistry({"teams": []}, "x", "0" * 64, None, (entry,)),
         actor="test",
         allow_existing=True,
     )
+    db.execute(
+        "INSERT INTO team_folders (team_id, position, folder_uid, url) "
+        "VALUES ('bystander', 0, 'by-folder', 'https://grafana.example.com/dashboards/f/by-folder')"
+    )
+    persist_run(
+        db,
+        PersistencePayload(
+            run=sample_run(run_id=BYSTANDER_RUN, team_id="bystander"),
+            findings=[sample_finding(run_id=BYSTANDER_RUN)],
+        ),
+    )
+    for team, source_id in (("bystander", "mine"), (None, "unowned")):
+        db.execute(
+            "INSERT INTO rule_migrations (original_uid, deleted_original, created_via, "
+            "migrated_at, team_id, source, source_id) VALUES "
+            "('by-rule', 0, 'clone', '2026-11-01T12:00:00', :team, 'old tool', :source_id)",
+            {"team": team, "source_id": source_id},
+        )
+    db.commit()
+
+
+def _bystander(db: Database) -> dict[str, int]:
+    run = {"run": BYSTANDER_RUN}
+    queries = {
+        "teams": ("SELECT COUNT(*) AS n FROM teams WHERE team_id = 'bystander'", {}),
+        "operators": ("SELECT COUNT(*) AS n FROM team_operators WHERE team_id = 'bystander'", {}),
+        "folders": ("SELECT COUNT(*) AS n FROM team_folders WHERE team_id = 'bystander'", {}),
+        "runs": ("SELECT COUNT(*) AS n FROM runs WHERE run_id = :run", run),
+        "findings": ("SELECT COUNT(*) AS n FROM alert_findings WHERE run_id = :run", run),
+        "rows": ("SELECT COUNT(*) AS n FROM run_icecream_alerts WHERE run_id = :run", run),
+        "migrations": ("SELECT COUNT(*) AS n FROM rule_migrations WHERE team_id = 'bystander'", {}),
+        "unowned": ("SELECT COUNT(*) AS n FROM rule_migrations WHERE team_id IS NULL", {}),
+    }
+    return {name: int(_one(db, sql, **params)["n"]) for name, (sql, params) in queries.items()}
+
+
+def test_load_twice_same_counts(db: Database, sample: dict[str, Any]) -> None:
+    _add_bystander(db)
+    untouched = dict.fromkeys(("teams", "operators", "folders", "runs", "findings", "rows"), 1)
+    untouched |= {"migrations": 1, "unowned": 1}
     before = _counts(db)
-    load(db, sample)
-    after = _counts(db)
-    assert after == before
-    assert after["published"] == 4 * 6
+    assert _bystander(db) == untouched
+
+    for _ in range(2):
+        load(db, sample)
+        assert _counts(db) == before
+        assert _bystander(db) == untouched
+    assert before["published"] == 4 * 6
     assert _latest(db, "checkout") == {"n": 13, "cycles": 107, "events": 1164}
-    assert _one(db, "SELECT COUNT(*) AS n FROM teams WHERE team_id = 'bystander'")["n"] == 1
     assert _one(db, "SELECT COUNT(*) AS n FROM teams WHERE updated_by = :a", a=ACTOR) == {"n": 6}
+
+
+def test_a_load_that_stopped_midway_is_repaired(
+    db: Database, sample: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = _counts(db)
+
+    def stop(*_args: Any) -> list[dict[str, Any]]:
+        raise RuntimeError("the load stops in Checkout's fourth week")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(loader, "_earlier_week", stop)
+        with pytest.raises(RuntimeError, match="stops"):
+            load(db, sample)
+    db.rollback()
+    weeks = _one(db, "SELECT COUNT(*) AS n FROM icecream_weeks WHERE team_id = 'checkout'")
+    assert weeks == {"n": 1}
+    assert _counts(db) != before
+
+    load(db, sample)
+    assert _counts(db) == before
+    assert _latest(db, "checkout") == {"n": 13, "cycles": 107, "events": 1164}
 
 
 def test_big_week(db: Database, sample: dict[str, Any]) -> None:
@@ -256,9 +330,51 @@ def test_big_week(db: Database, sample: dict[str, Any]) -> None:
     assert _latest(db, "data")["n"] == 221
 
 
-def test_the_cli_refuses_a_database_that_is_not_disposable(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_a_sample_with_another_team_is_refused_before_anything_is_deleted(
+    db: Database, sample: dict[str, Any]
 ) -> None:
-    monkeypatch.setenv("SQL_DATABASE", "alerts_bi_dev")
+    before = _counts(db)
+    stranger = {**sample, "teams": [sample["teams"][0], {**sample["teams"][1], "id": "stranger"}]}
+    with pytest.raises(ValueError, match="stranger"):
+        load(db, stranger)
+    assert _counts(db) == before
+
+
+@pytest.mark.parametrize("big_week", [0, -5])
+def test_a_big_week_below_one_is_refused(
+    db: Database, sample: dict[str, Any], big_week: int
+) -> None:
+    before = _counts(db)
+    with pytest.raises(ValueError, match="at least 1"):
+        load(db, sample, big_week=big_week)
+    assert _counts(db) == before
+
+
+def test_the_cli_refuses_a_big_week_below_one(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        main(["--sample", str(SAMPLE), "--big-week", "0"])
+    assert stopped.value.code == 2
+    assert "at least 1" in capsys.readouterr().err
+
+
+def test_the_database_must_be_the_test_one_or_icecream_local() -> None:
+    sql = CONFIG.sql
+    assert _allowed(replace(sql, database=sql.test_database))
+    assert _allowed(replace(sql, database="icecream_local"))
+    for name in (
+        "alerts_bi_latest",
+        "icecream_local_prod",
+        "alerts_bi",
+        "alerts_bi_dev",
+        "contest",
+    ):
+        assert not _allowed(replace(sql, database=name)), name
+
+
+@pytest.mark.parametrize("name", ["alerts_bi_latest", "icecream_local_prod", "alerts_bi"])
+def test_the_cli_refuses_another_database(
+    name: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("SQL_DATABASE", name)
     assert main(["--sample", str(SAMPLE)]) == 2
     assert "refusing" in capsys.readouterr().err

@@ -6,8 +6,9 @@ The sample is the mock's invented data (icecream-backend ``local/sample/mock_tea
 team the loader clears the team's earlier rows, writes the team (``import_registry``), six published
 weeks (``persist_run`` plus the rows Icecream reads), and the registry rows of its migrated rules.
 
-Runs on the database of ``SQL_*``, and refuses one whose name has neither "test" nor "local": the
-clear step deletes whatever runs and teams the sample's six team ids already have.
+Runs on the database of ``SQL_*``, and refuses any but the configured test database
+(``SQL_TEST_DATABASE``) and ``icecream_local``: the clear step deletes whatever runs and teams the
+sample's six team ids already have. A sample with another team id is refused too.
 
 Not one transaction for a team: ``persist_run``, ``delete_run`` and ``import_registry`` each commit
 their own. A week is invisible until its rows and publication commit together, and a team is
@@ -31,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from alerts_bi_operations.registry import LoadedRegistry, TeamEntry, snapshot_team_entry
 from alerts_bi_shared.config.env import load_dotenv
-from alerts_bi_shared.config.sql import load_sql_config
+from alerts_bi_shared.config.sql import SqlConfig, load_sql_config
 from alerts_bi_shared.db.connection import Database, connect
 from src.engine.db.bulk import insert_rows
 from src.engine.db.icecream_models import (
@@ -53,13 +54,18 @@ from tests.engine.helpers.sql import sample_run
 #: The end of the latest week; week ``i`` ends ``7 * i`` days before it.
 END = datetime(2026, 11, 23)
 WEEKS = 6
+#: The only teams the loader clears and writes, and the only database besides the test one it runs on.
+TEAM_IDS = frozenset({"checkout", "payments", "batch", "data", "identity", "mobile"})
+DISPOSABLE_DATABASE = "icecream_local"
 #: Written to ``teams.updated_by``, ``runs.app_version`` and ``review_publications.published_by``.
 ACTOR = "icecream-sample"
 #: The mock's own times of day for this week's alerts ("Nov 16, 08:12" to "Nov 22, 23:40").
 FIRST_SEEN = datetime(2026, 11, 16, 8, 12)
 LAST_SEEN = datetime(2026, 11, 22, 23, 40)
 
-#: The mock's PROBLEM_FILTERS, and its two patterns, as the bits of migration 024.
+#: The mock's PROBLEM_FILTERS, and its two patterns, as the bits of migration 024. The masks are
+#: written directly: the engine leaves the v1 "Critical, no runbook" bit (4) to ICE-2, so
+#: ``build_icecream_alerts`` cannot give the mock's v1 alerts that bit.
 BITS = {
     "Heartbeat": HEARTBEAT,
     "Hidden in panel": HIDDEN_IN_PANEL,
@@ -334,7 +340,20 @@ def _publish_week(
         )
 
 
+def _check(sample: dict[str, Any], big_week: int | None) -> None:
+    """Refuse before anything is deleted: the clear step is only for the sample's six teams."""
+    if strangers := {t["id"] for t in sample["teams"]} - TEAM_IDS:
+        raise ValueError(f"not a sample team: {', '.join(sorted(strangers))}")
+    if big_week is not None and big_week < 1:
+        raise ValueError("--big-week must be at least 1")
+
+
+def _allowed(config: SqlConfig) -> bool:
+    return config.database in (config.test_database, DISPOSABLE_DATABASE)
+
+
 def load(db: Database, sample: dict[str, Any], *, big_week: int | None = None) -> None:
+    _check(sample, big_week)
     grafana = sample["grafana"]
     for team in sample["teams"]:
         _clear(db, team["id"])
@@ -362,17 +381,30 @@ def load(db: Database, sample: dict[str, Any], *, big_week: int | None = None) -
         )
 
 
+def _positive(text: str) -> int:
+    number = int(text)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return number
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--sample", type=Path, required=True, help="mock_teams.json")
-    parser.add_argument("--big-week", type=int, help="alerts in Data Pipelines' latest week")
+    parser.add_argument(
+        "--big-week", type=_positive, help="alerts in Data Pipelines' latest week (at least 1)"
+    )
     args = parser.parse_args(argv)
     load_dotenv()
     config = load_sql_config()
-    if not re.search("test|local", config.database, re.IGNORECASE):
-        print('refusing: the database name must contain "test" or "local"', file=sys.stderr)
+    if not _allowed(config):
+        print(
+            f'refusing: SQL_DATABASE must be SQL_TEST_DATABASE or "{DISPOSABLE_DATABASE}"',
+            file=sys.stderr,
+        )
         return 2
     sample = json.loads(args.sample.read_text(encoding="utf-8"))
+    _check(sample, args.big_week)
     with connect(config) as db:
         load(db, sample, big_week=args.big_week)
     return 0
