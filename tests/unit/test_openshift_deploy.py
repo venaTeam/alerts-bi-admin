@@ -354,3 +354,11 @@ def test_each_stream_has_its_own_output_and_the_apps_post_to_the_service() -> No
     assert "{name: http, port: 9880, targetPort: 9880}" in objects
     config = _env_example("config.env.example", include_commented=True)
     assert config["LOG_FORWARD_URL"] == "http://alerts-bi-logs:9880"
+
+
+def test_the_sql_encryption_section_names_the_icecream_backend() -> None:
+    # The Icecream backend reads SQL_ENCRYPT from its own ConfigMap, so turning TLS on here is
+    # not done until its Template is changed too (icecream-backend's deploy/openshift).
+    runbook = (DEPLOY / "README.md").read_text("utf-8")
+    section = runbook.partition("## 11. Turn on SQL encryption")[2].partition("\n## 12.")[0]
+    assert "icecream-config" in section and "icecream-backend" in section

@@ -777,19 +777,22 @@ the runs before the failed one stay filled; fix the cause, delete the kept Job a
 
 ## 11. Turn on SQL encryption
 
-`SQL_ENCRYPT=true` makes every SQL connection of the console, its jobs and the portal require
-TLS. The server certificate is not validated: TLS stops passive reading, not an active
+`SQL_ENCRYPT=true` makes every SQL connection of the console, its jobs, the portal and the
+Icecream backend require TLS (the backend reads it from its own ConfigMap `icecream-config`, whose
+Template is icecream-backend's `deploy/openshift/icecream.yaml`, parameter `SQL_ENCRYPT`). The server certificate is not validated: TLS stops passive reading, not an active
 interceptor. Do it as its own change, after a normal release:
 
 1. Confirm `SQL_ENCRYPT` is `true` or `false` (any other spelling stops startup) and
    `SQL_TRUST_SERVER_CERTIFICATE` is not `false`, in `alerts-bi-config` and any portal-only Secret.
 2. Confirm with the database owner that SQL Server accepts encrypted connections from the
-   cluster network. A server that does not stops the init container, console, worker, jobs and portal.
+   cluster network. A server that does not stops the init container, console, worker, jobs and
+   portal, and keeps `icecream-backend` out of its Service (`/healthz` answers 503).
 3. Set `SQL_ENCRYPT=true` in `config.env`, apply it (7.5) and restart the console and the portal.
-   The init container is the first encrypted connection.
+   The init container is the first encrypted connection. Set `SQL_ENCRYPT=true` in Icecream's
+   `values.env` too and apply it as its README's "Upgrade" does, which restarts `icecream-backend`.
 4. Verify section 8 and the portal, and run one weekly Job by hand (section 9).
 
-Rollback: set `SQL_ENCRYPT=false`, apply and restart.
+Rollback: set `SQL_ENCRYPT=false`, apply and restart (Icecream's `values.env` as well).
 
 ## 12. Rollback
 
