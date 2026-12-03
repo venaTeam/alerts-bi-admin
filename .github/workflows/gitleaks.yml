@@ -1,0 +1,94 @@
+# Secret scan with gitleaks. Warning only: this job never fails the pipeline.
+# Findings show up as warning annotations on the run (and on the PR's changed
+# files) plus a table in the run summary. Secret values are always redacted.
+#
+# A finding that is a false positive: add its fingerprint (shown in the summary)
+# to a .gitleaksignore file at the repository root.
+name: gitleaks
+
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gitleaks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gitleaks:
+    name: Secret scan (warning only)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install gitleaks
+        env:
+          GITLEAKS_VERSION: 8.28.0
+          GITLEAKS_SHA256: a65b5253807a68ac0cafa4414031fd740aeb55f54fb7e55f386acb52e6a840eb
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/gitleaks.tgz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
+
+      - name: Scan commits
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          # Scan only the commits this event introduces, so old findings
+          # do not repeat on every run. A manual run scans the whole history.
+          RANGE=""
+          if [ "$EVENT" = "pull_request" ]; then
+            RANGE="$PR_BASE..$PR_HEAD"
+          elif [ "$EVENT" = "push" ]; then
+            if [ -n "$PUSH_BEFORE" ] && ! echo "$PUSH_BEFORE" | grep -qE '^0+$' \
+               && git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+              RANGE="$PUSH_BEFORE..$GITHUB_SHA"
+            elif [ "$REF_NAME" != "$DEFAULT_BRANCH" ] \
+               && git rev-parse -q --verify "origin/$DEFAULT_BRANCH" >/dev/null; then
+              # New branch: only the commits that are not on the default branch.
+              RANGE="origin/$DEFAULT_BRANCH..$GITHUB_SHA"
+            else
+              RANGE="$GITHUB_SHA~1..$GITHUB_SHA"
+              git cat-file -e "${GITHUB_SHA}~1^{commit}" 2>/dev/null || RANGE="$GITHUB_SHA"
+            fi
+          fi
+          echo "Scanning: ${RANGE:-full history}"
+
+          REPORT="$RUNNER_TEMP/gitleaks.json"
+          "$RUNNER_TEMP/gitleaks" git . --no-banner --redact --exit-code 0 \
+            --log-level warn -f json -r "$REPORT" ${RANGE:+--log-opts="$RANGE"} \
+            || { echo "::warning title=gitleaks::The scan could not run; see the log."; exit 0; }
+
+          COUNT=$(jq 'length' "$REPORT" 2>/dev/null || echo 0)
+          if [ "$COUNT" = "0" ]; then
+            echo "No secrets found." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          jq -r '.[] | "::warning file=\(.File),line=\(.StartLine),title=gitleaks: \(.RuleID)::Possible secret (\(.RuleID)) in commit \(.Commit[0:8]). If it is real, remove it and rotate it; if not, add its fingerprint to .gitleaksignore."' "$REPORT"
+          echo "::warning title=gitleaks::$COUNT possible secret(s) found. See the run summary. (Warning only, the pipeline is not failed.)"
+
+          {
+            echo "### gitleaks: $COUNT possible secret(s)"
+            echo
+            echo "Warning only. Values are redacted. Remove and rotate real secrets; add the fingerprint of a false positive to \`.gitleaksignore\`."
+            echo
+            echo "| Rule | File | Line | Commit | Author | Fingerprint |"
+            echo "|---|---|---|---|---|---|"
+            jq -r '.[] | "| \(.RuleID) | `\(.File)` | \(.StartLine) | \(.Commit[0:8]) | \(.Author) | `\(.Fingerprint)` |"' "$REPORT"
+          } >> "$GITHUB_STEP_SUMMARY"
