@@ -7,8 +7,9 @@ team the loader clears the team's earlier rows, writes the team (``import_regist
 weeks (``persist_run`` plus the rows Icecream reads), and the registry rows of its migrated rules.
 
 Runs on the database of ``SQL_*``, and refuses any but the configured test database
-(``SQL_TEST_DATABASE``) and ``icecream_local``: the clear step deletes whatever runs and teams the
-sample's six team ids already have. A sample with another team id is refused too.
+(``SQL_TEST_DATABASE``, whose name must contain "test", as ``reset_test_database`` requires) and
+``icecream_local``: the clear step deletes whatever runs and teams the sample's six team ids
+already have. A sample with another team id is refused too (exit 2).
 
 Not one transaction for a team: ``persist_run``, ``delete_run`` and ``import_registry`` each commit
 their own. A week is invisible until its rows and publication commit together, and a team is
@@ -57,6 +58,7 @@ WEEKS = 6
 #: The only teams the loader clears and writes, and the only database besides the test one it runs on.
 TEAM_IDS = frozenset({"checkout", "payments", "batch", "data", "identity", "mobile"})
 DISPOSABLE_DATABASE = "icecream_local"
+STRANGER_TEAM = "refusing: the sample has a team that is not one of the six sample teams"
 #: Written to ``teams.updated_by``, ``runs.app_version`` and ``review_publications.published_by``.
 ACTOR = "icecream-sample"
 #: The mock's own times of day for this week's alerts ("Nov 16, 08:12" to "Nov 22, 23:40").
@@ -349,7 +351,9 @@ def _check(sample: dict[str, Any], big_week: int | None) -> None:
 
 
 def _allowed(config: SqlConfig) -> bool:
-    return config.database in (config.test_database, DISPOSABLE_DATABASE)
+    if config.database == DISPOSABLE_DATABASE:
+        return True
+    return config.database == config.test_database and "test" in config.database.lower()
 
 
 def load(db: Database, sample: dict[str, Any], *, big_week: int | None = None) -> None:
@@ -404,7 +408,12 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
     sample = json.loads(args.sample.read_text(encoding="utf-8"))
-    _check(sample, args.big_week)
+    try:
+        _check(sample, args.big_week)
+    except ValueError:
+        # A fixed text: the sample's own ids are not echoed into a terminal.
+        print(STRANGER_TEAM, file=sys.stderr)
+        return 2
     with connect(config) as db:
         load(db, sample, big_week=args.big_week)
     return 0

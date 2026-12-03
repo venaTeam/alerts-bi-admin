@@ -298,7 +298,7 @@ def test_a_load_that_stopped_midway_is_repaired(
     before = _counts(db)
 
     def stop(*_args: Any) -> list[dict[str, Any]]:
-        raise RuntimeError("the load stops in Checkout's fourth week")
+        raise RuntimeError("the load stops in Checkout's second week")
 
     with monkeypatch.context() as patch:
         patch.setattr(loader, "_earlier_week", stop)
@@ -340,6 +340,24 @@ def test_a_sample_with_another_team_is_refused_before_anything_is_deleted(
     assert _counts(db) == before
 
 
+def test_the_cli_refuses_a_sample_with_another_team_without_a_traceback(
+    sample: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    stranger = {**sample, "teams": [sample["teams"][0], {**sample["teams"][1], "id": "stranger"}]}
+    file = tmp_path / "stranger.json"
+    file.write_text(json.dumps(stranger), encoding="utf-8")
+    monkeypatch.setenv("SQL_DATABASE", "icecream_local")
+
+    assert main(["--sample", str(file)]) == 2
+
+    shown = capsys.readouterr()
+    assert shown.err.strip() == loader.STRANGER_TEAM
+    assert "stranger" not in shown.out + shown.err
+
+
 @pytest.mark.parametrize("big_week", [0, -5])
 def test_a_big_week_below_one_is_refused(
     db: Database, sample: dict[str, Any], big_week: int
@@ -369,6 +387,14 @@ def test_the_database_must_be_the_test_one_or_icecream_local() -> None:
         "contest",
     ):
         assert not _allowed(replace(sql, database=name)), name
+
+
+def test_a_test_database_must_say_test_in_its_name() -> None:
+    sql = CONFIG.sql
+    # As `reset_test_database` requires: a mistyped SQL_TEST_DATABASE cannot name a real store.
+    assert _allowed(replace(sql, database="alerts_bi_test", test_database="alerts_bi_test"))
+    assert not _allowed(replace(sql, database="alerts_bi_dev", test_database="alerts_bi_dev"))
+    assert _allowed(replace(sql, database="icecream_local", test_database="alerts_bi_dev"))
 
 
 @pytest.mark.parametrize("name", ["alerts_bi_latest", "icecream_local_prod", "alerts_bi"])
