@@ -857,7 +857,7 @@ Never downgrade, stamp, edit or reset migrations, and never delete data to make 
 | Collector log `[error] [tls]` or certificate errors | Set `LOGS_ES_TLS` to match the endpoint; for a private CA add it to `alerts-bi-ca-bundle` and set `LOGS_ES_CA_FILE` (15.2), then repeat 15.2's render and 15.3, which restarts the collector |
 | Collector log repeats `[engine] failed to flush chunk ... retry in N seconds` with no `HTTP status` error | The cluster cannot reach `LOGS_ES_HOST:LOGS_ES_PORT`; records wait on the buffer volume and are sent when it can, for up to `LOGS_RETRY_LIMIT` tries (about eight hours by default) |
 | Collector log `"status":400` with `document_parsing_exception` or `mapper_parsing_exception` | Elasticsearch refuses those records' field types, usually because a data stream's index template declares a field differently from the documents in 15.6. The rest of the chunk is written; the refused records are dropped after `LOGS_RETRY_LIMIT` tries. Ask the Elasticsearch owner to align the template's mappings. `data stream timestamp field [@timestamp] is missing` means a record without `@timestamp`; the applications and 15.4's check always send one, so it came from another sender |
-| An application logs `log.forward_failed` | It cannot reach `alerts-bi-logs:9880`: check `oc get pods -l app=alerts-bi-logs -n "$NS"`, and that the sending pod is admitted by `oc get networkpolicy/alerts-bi-logs -n "$NS" -o yaml`: only pods whose `app` label is `alerts-bi-admin`, `alerts-bi-weekly`, `alerts-bi-admin-job` or `alerts-bi-portal` may reach 9880 (section 15.3). Fix a missing label on the sender rather than adding a broader policy. The records it names are only in `oc logs` |
+| An application logs `log.forward_failed` | It cannot reach `alerts-bi-logs:9880`: check `oc get pods -l app=alerts-bi-logs -n "$NS"`, and that the sending pod is admitted by `oc get networkpolicy/alerts-bi-logs -n "$NS" -o yaml`: only pods whose `app` label is `alerts-bi-admin`, `alerts-bi-weekly`, `alerts-bi-admin-job`, `alerts-bi-portal` or `icecream-backend` may reach 9880 (section 15.3). Fix a missing label on the sender rather than adding a broader policy. The records it names are only in `oc logs` |
 | A run or job failed, or a page showed an error | Every log line ends with `[team=… run=<16 characters> job=<8 characters>]`. Take the run id as the console shows it and `oc logs -n "$NS" deploy/alerts-bi-admin -c run-worker \| grep <run id>`; the `ERROR` line names the stage that broke, and the indented lines under it the error and where it began. For a page error, grep the admin container for `ERROR` near that time; its `req=` matches the request |
 
 ## 14. Rules that always apply
@@ -887,7 +887,7 @@ them to an Elasticsearch you name, into four data streams:
 | `<prefix>-runs` | Everything a run does: the worker and weekly job, analysis, model groups with their alerts, persistence, weekly outcomes |
 | `<prefix>-admin` | The console (requests, submissions, publications, withdrawals, deletions, decisions, refusals), migrations and other commands |
 | `<prefix>-portal` | The portal |
-| `<prefix>-icecream` | The Icecream backend. No pod writes it yet: the NetworkPolicy in 15.3 admits only the console, jobs and the portal until Icecream is deployed |
+| `<prefix>-icecream` | The Icecream backend (pods labelled `app` = `icecream-backend`, deployed into this project by icecream-backend's `deploy/openshift/README.md`; the NetworkPolicy in 15.3 admits them) |
 
 `<prefix>` is `LOGS_INDEX_PREFIX` (default `alerts-bi`). The collector writes each record to
 its stream's name, with `create` operations, and every record carries the `@timestamp` a data
@@ -909,7 +909,8 @@ with 15.8.
 ```text
 admin pod (admin, run-worker) ─┐
 alerts-bi-weekly / admin Jobs ─┼─ POST JSON ──> Service alerts-bi-logs:9880 ──> alerts-bi-logs ──> Elasticsearch
-alerts-bi-portal ──────────────┘   /runs /admin /portal /icecream          buffer volume       (LOGS_ES_HOST)
+alerts-bi-portal ──────────────┤   /runs /admin /portal /icecream          buffer volume       (LOGS_ES_HOST)
+icecream-backend ──────────────┘
 ```
 
 You need, from the Elasticsearch owner: its host name and port, whether it is HTTPS, the CA
@@ -973,8 +974,8 @@ Expect `deployment "alerts-bi-logs" successfully rolled out`, and no `[error]` o
 lines from the last command. The restart is what makes a changed Secret, ConfigMap or CA take
 effect: Fluent Bit reads them only when it starts. The Template also creates the NetworkPolicy
 `alerts-bi-logs`, because the collector's HTTP input has no authentication. It admits only the
-pods labelled `app` = `alerts-bi-admin`, `alerts-bi-weekly`, `alerts-bi-admin-job` or
-`alerts-bi-portal` on ports 9880 and 2020, so no other pod in the namespace can write records
+pods labelled `app` = `alerts-bi-admin`, `alerts-bi-weekly`, `alerts-bi-admin-job`,
+`alerts-bi-portal` or `icecream-backend` on ports 9880 and 2020, so no other pod in the namespace can write records
 into the log data streams. To change the account later, fill
 `logs-es.env` again from the example and repeat this whole step.
 

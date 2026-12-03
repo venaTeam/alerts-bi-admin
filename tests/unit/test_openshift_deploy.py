@@ -301,7 +301,7 @@ def test_the_collector_reads_only_documented_objects_and_settings() -> None:
 
 def test_only_the_alerts_bi_pods_may_reach_the_collector() -> None:
     # The HTTP input has no authentication: the NetworkPolicy admits exactly the pods that
-    # send records (admin console and worker, weekly CronJob, one-off Jobs, portal).
+    # send records (admin console and worker, weekly CronJob, one-off Jobs, portal, Icecream).
     objects, _ = _template("logging.yaml")
     policy = objects[objects.index("kind: NetworkPolicy") :]
     assert "podSelector: {matchLabels: {app: alerts-bi-logs}}" in policy
@@ -315,7 +315,12 @@ def test_only_the_alerts_bi_pods_may_reach_the_collector() -> None:
         )
     }
     # The portal's Deployment lives in alerts-bi-portal; its pods are labelled alerts-bi-portal.
-    assert {value.strip() for value in allowed.split(",")} == senders | {"alerts-bi-portal"}
+    # The Icecream backend's Template is icecream-backend's (deploy/openshift/icecream.yaml,
+    # whose test compares this label): its pods are labelled icecream-backend.
+    assert {value.strip() for value in allowed.split(",")} == senders | {
+        "alerts-bi-portal",
+        "icecream-backend",
+    }
     assert re.findall(r"port: (\d+)\}", policy) == ["9880", "2020"]
     runbook = (DEPLOY / "README.md").read_text("utf-8")
     assert (
