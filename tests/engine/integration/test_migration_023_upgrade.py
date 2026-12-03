@@ -76,9 +76,10 @@ def upgraded() -> Iterator[Database]:
         "024_icecream_alerts",
         "025_web_sessions",
         "026_rule_migrations",
+        "027_rule_changes",
     ]
     with connect(CONFIG.sql, DB) as db:
-        assert migrations.current_revision(db) == "026_rule_migrations"
+        assert migrations.current_revision(db) == "027_rule_changes"
         assert _runs(db) == before
         check_schema(db)
         yield db
@@ -243,6 +244,7 @@ def test_a_failed_023_rolls_back_completely_and_a_retry_applies_it(
         "024_icecream_alerts",
         "025_web_sessions",
         "026_rule_migrations",
+        "027_rule_changes",
     ]
     with connect(CONFIG.sql, DB) as db:
         check_schema(db)

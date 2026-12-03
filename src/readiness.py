@@ -87,6 +87,10 @@ REQUIRED_COLUMNS: dict[str, str] = {
         "deleted_original, created_via, migrated_by, migrated_at, team_id, source, source_id"
     ),
     "rule_migration_seed_scans": "folder_uid, seeded_at, pairs_found",
+    "rule_changes": (
+        "id, rule_uid, rule_title, folder_uid, team_id, action, fields, reopened_original_uid, "
+        "changed_by, changed_at"
+    ),
 }
 
 
@@ -110,6 +114,7 @@ def check_schema(db: Database) -> None:
         "024_icecream_alerts",
         "025_web_sessions",
         "026_rule_migrations",
+        "027_rule_changes",
     ):
         if (
             db.query_one(

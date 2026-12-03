@@ -41,6 +41,7 @@ TABLES = {
     "team_folders",
     "team_changes",
     "rule_migrations",
+    "rule_changes",
 }
 
 
@@ -88,6 +89,7 @@ def test_upgrade_preserves_rows_and_case_distinct_publications(
         "024_icecream_alerts",
         "025_web_sessions",
         "026_rule_migrations",
+        "027_rule_changes",
     ]
     with connect(CONFIG.sql, DB) as db:
         check_schema(db)

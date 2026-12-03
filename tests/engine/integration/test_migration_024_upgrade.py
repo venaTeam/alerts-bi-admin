@@ -63,9 +63,14 @@ def upgraded() -> Iterator[Database]:
         db.rollback()
 
     applied, _already = migrations.migrate(CONFIG.sql, DB)
-    assert applied == ["024_icecream_alerts", "025_web_sessions", "026_rule_migrations"]
+    assert applied == [
+        "024_icecream_alerts",
+        "025_web_sessions",
+        "026_rule_migrations",
+        "027_rule_changes",
+    ]
     with connect(CONFIG.sql, DB) as db:
-        assert migrations.current_revision(db) == "026_rule_migrations"
+        assert migrations.current_revision(db) == "027_rule_changes"
         assert _counts(db) == before
         check_schema(db)
         yield db
@@ -169,6 +174,11 @@ def test_a_failed_024_rolls_back_completely_and_a_retry_applies_it(
             db.commit()
 
     applied, _already = migrations.migrate(CONFIG.sql, DB)
-    assert applied == ["024_icecream_alerts", "025_web_sessions", "026_rule_migrations"]
+    assert applied == [
+        "024_icecream_alerts",
+        "025_web_sessions",
+        "026_rule_migrations",
+        "027_rule_changes",
+    ]
     with connect(CONFIG.sql, DB) as db:
         check_schema(db)

@@ -181,10 +181,11 @@ def test_022_upgrades_a_populated_database_and_readiness_requires_it(
         "024_icecream_alerts",
         "025_web_sessions",
         "026_rule_migrations",
+        "027_rule_changes",
     ]
 
     with connect(CONFIG.sql, DB) as db:
-        assert migrations.current_revision(db) == "026_rule_migrations"
+        assert migrations.current_revision(db) == "027_rule_changes"
         assert _counts(db) == before
         # The hash covers the value, not the declared width: every stored identity keeps it.
         assert _hashes(db) == hashes
@@ -279,8 +280,9 @@ def test_a_failed_022_rolls_back_completely_and_a_retry_applies_it(
         "024_icecream_alerts",
         "025_web_sessions",
         "026_rule_migrations",
+        "027_rule_changes",
     ]
     with connect(CONFIG.sql, DB) as db:
-        assert migrations.current_revision(db) == "026_rule_migrations"
+        assert migrations.current_revision(db) == "027_rule_changes"
         assert _counts(db) == before
         assert _hashes(db) == hashes

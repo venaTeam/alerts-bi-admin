@@ -138,9 +138,9 @@ def upgraded() -> Iterator[Database]:
         db.rollback()
 
     applied, _already = migrations.migrate(CONFIG.sql, DB)
-    assert applied == NEW
+    assert applied == [*NEW, "027_rule_changes"]
     with connect(CONFIG.sql, DB) as db:
-        assert migrations.current_revision(db) == "026_rule_migrations"
+        assert migrations.current_revision(db) == "027_rule_changes"
         assert _counts(db) == before
         check_schema(db)
         yield db
@@ -329,7 +329,7 @@ def test_the_reader_role_cannot_touch_the_new_tables(upgraded: Database, name: s
 def test_a_failed_026_rolls_back_completely_and_a_retry_applies_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Only 026 is pending: a run with several pending is one transaction, so 025 would roll back too.
+    # A run with several pending is one transaction: 026 fails, so nothing that follows applies.
     _reset_to(monkeypatch, "025_web_sessions")
     with connect(CONFIG.sql, DB) as db:
         # A table where the last one belongs fails that statement, after rule_migrations exists.
@@ -350,6 +350,6 @@ def test_a_failed_026_rolls_back_completely_and_a_retry_applies_it(
             db.commit()
 
     applied, _already = migrations.migrate(CONFIG.sql, DB)
-    assert applied == ["026_rule_migrations"]
+    assert applied == ["026_rule_migrations", "027_rule_changes"]
     with connect(CONFIG.sql, DB) as db:
         check_schema(db)
