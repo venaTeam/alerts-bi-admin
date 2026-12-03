@@ -3,7 +3,7 @@
 It runs one team and week twice with ``--no-llm``, once with ``--registry <file>`` and once from
 SQL, and compares what each run stored and exported: the alert findings, the daily metrics, the
 daily rule counts, the rows Icecream reads and the three CSVs, row for row. The team must already
-be in SQL (``alerts-bi-admin teams import``), unchanged.
+be in SQL (``alerts-bi-admin teams import --registry <file>``), unchanged.
 
 Both runs are stored, as completed runs, in ``database``, so it must be the disposable test database
 and ``compare`` refuses any other.

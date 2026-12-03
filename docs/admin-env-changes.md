@@ -70,8 +70,8 @@ resolved relative to the process's working directory unless you supply absolute 
 2. Add the three `ES_*` variables above to the deployment environment or local
    uncommitted `.env`, using the correct source names. Supply the same values to
    separate CLI and scheduler processes that should read those sources.
-3. Set `ADMIN_REGISTRY_PATH` if a custom registry location is needed. Check existing
-   values: CLI jobs now honor it too.
+3. Leave `ADMIN_REGISTRY_PATH` unset: teams come from SQL. Setting it forces a registry file and
+   is only for the compare tool and local runs. Remove any existing value.
 4. After deploying the changed application and configuration, restart the admin
    process so it loads the settings. Check authenticated `/healthz`; healthy
    responses have `ok: true` and `checks.elasticsearch.ok: true`.
