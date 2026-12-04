@@ -1,10 +1,11 @@
 """Append the Icecream sample's alerts to the local mock Elasticsearch for one week.
 
 ``python scripts/load_icecream_mock_alerts.py --sample <mock_teams.json> [--grafana-url URL]
-[--dry-run]``
+[--id-prefix PREFIX] [--weeks N] [--dry-run]``
 
-For each sample team (icecream-backend ``local/sample/mock_teams.json``) every alert of its latest
-week becomes v1/v2 rows in the week ``WEEK_START`` to ``WEEK_END``, under the team's operators,
+For each sample team (icecream-backend ``local/sample/mock_teams.json``, or ``cloud_teams.json``)
+every alert of its latest week becomes v1/v2 rows in the week ``WEEK_START`` to ``WEEK_END``
+(``--weeks N``: and in each of the N - 1 weeks before it, the same alerts), under the team's operators,
 with the alert's application, component, node and message, and an ``alert_rule_url`` to the same
 Grafana rule ``load_icecream_sample.py`` links. The engine's weekly run of that week then reads
 them like any other alerts.
@@ -15,8 +16,9 @@ Rows follow the sample alert roughly, not by Grafana's evaluation cadence: about
 ``FLAP_PERIOD`` apart, and any other keeps at most two clears in 24 hours, so R6 reads the
 sample's pattern.
 
-Append only: every row's ``_id`` (and ``id``) starts with ``ID_PREFIX``. A load first deletes the
-rows with that prefix, and nothing else, so running it again is safe. Indices and mappings are
+Append only: every row's ``_id`` (and ``id``) starts with ``ID_PREFIX`` (or ``--id-prefix``: the
+cloud teams load under ``icecream-cloud-``). A load first deletes the rows with that prefix, and
+nothing else, so running it again is safe. Indices and mappings are
 never created or changed; the rows hold only the fields ``generate_mock_alerts`` maps.
 """
 
@@ -66,14 +68,16 @@ def _severity(rule: dict[str, Any], schema: str) -> str:
     return SEVERITY_ALIASES.get(name, name)
 
 
-def _cycles(alert: dict[str, Any]) -> list[tuple[list[datetime], datetime | None]]:
+def _cycles(
+    alert: dict[str, Any], week_start: datetime = WEEK_START
+) -> list[tuple[list[datetime], datetime | None]]:
     """Each cycle's firing row times and its clear row's time (None: still firing)."""
     events = max(1, int(alert["events"]))
     if alert["pattern"] == "Stuck" or events < 2:
         # One open episode across the week; a single row spans nothing and is never stuck.
         count = events
         step = (WEEK - 2 * MARGIN) / max(1, count - 1)
-        return [([WEEK_START + MARGIN + i * step for i in range(count)], None)]
+        return [([week_start + MARGIN + i * step for i in range(count)], None)]
     flapping = alert["pattern"] == "Flapping"
     cycles = max(1, min(int(alert["cycles"]), events // 2))
     if not flapping:
@@ -86,14 +90,19 @@ def _cycles(alert: dict[str, Any]) -> list[tuple[list[datetime], datetime | None
     active = min(timedelta(seconds=_seconds(alert["active"])) / cycles, period / 2)
     result: list[tuple[list[datetime], datetime | None]] = []
     for k, rows in enumerate(firing):
-        start = WEEK_START + MARGIN + k * period
+        start = week_start + MARGIN + k * period
         step = active / (rows - 1) if rows > 1 else timedelta()
         times = [start + i * step for i in range(rows)]
         result.append((times, times[-1] + CLEAR_AFTER))
     return result
 
 
-def team_rows(team: dict[str, Any], grafana: str) -> list[dict[str, Any]]:
+def team_rows(
+    team: dict[str, Any],
+    grafana: str,
+    week_start: datetime = WEEK_START,
+    id_prefix: str = ID_PREFIX,
+) -> list[dict[str, Any]]:
     """The team's ``{"index", "doc"}`` rows for ``bulk_load``, ids deterministic."""
     rows: list[dict[str, Any]] = []
     keys: set[tuple[str, str, str]] = set()
@@ -114,6 +123,9 @@ def team_rows(team: dict[str, Any], grafana: str) -> list[dict[str, Any]]:
             "node_name": node,
             "alert_rule_url": f"{grafana}/alerting/grafana/{rule['uid']}/view",
             "operatorPick": operator,
+            # V2 carries the rule's optional annotations; a v1 row has no such fields.
+            "impact": rule["obs"].get("impact"),
+            "runbook_url": rule["obs"].get("Runbook_url"),
         }
         # shortcut: the sample has alerts that share app, component and node (v1's key); the id
         # keeps them apart so each stays its own alert, as in the sample. Upgrade if it should merge.
@@ -122,7 +134,7 @@ def team_rows(team: dict[str, Any], grafana: str) -> list[dict[str, Any]]:
             definition["key_field"] = f"{key}:{alert['id']}" if key else f"{alert['id']}"
         keys.add(identity)
         expanded: list[dict[str, Any]] = []
-        for times, clear in _cycles(alert):
+        for times, clear in _cycles(alert, week_start):
             if schema == "v1":
                 expanded += expand_v1(team, {**definition, "rowsAt": times})
                 if clear:
@@ -135,7 +147,7 @@ def team_rows(team: dict[str, Any], grafana: str) -> list[dict[str, Any]]:
                     {"v2Operator": operator}, {**definition, "rowsAt": at, "resolves": bool(clear)}
                 )
         for row_number, row in enumerate(expanded):
-            row["doc"]["id"] = f"{ID_PREFIX}{team['id']}-{alert['id']}-{row_number}"
+            row["doc"]["id"] = f"{id_prefix}{team['id']}-{alert['id']}-{row_number}"
         rows += expanded
     return rows
 
@@ -144,9 +156,9 @@ def _iso_z(value: datetime) -> str:
     return value.isoformat().replace("+00:00", "Z")
 
 
-def delete_previous() -> int:
-    """Delete this script's earlier rows, and only those; return how many."""
-    body = json.dumps({"query": {"prefix": {"id": ID_PREFIX}}}).encode("utf-8")
+def delete_previous(id_prefix: str = ID_PREFIX) -> int:
+    """Delete this script's earlier rows under ``id_prefix``, and only those; return how many."""
+    body = json.dumps({"query": {"prefix": {"id": id_prefix}}}).encode("utf-8")
     indices = f"{ES_CONFIG.v1_index},{ES_CONFIG.v2_index}"
     response = _request(
         "POST",
@@ -163,30 +175,46 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--grafana-url", help="the Grafana the rule links point at (default: the sample's)"
     )
+    parser.add_argument(
+        "--id-prefix", default=ID_PREFIX, help=f"the rows' id prefix (default {ID_PREFIX})"
+    )
+    parser.add_argument(
+        "--weeks", type=int, default=1, help="weeks ending with the latest one (default 1)"
+    )
     parser.add_argument("--dry-run", action="store_true", help="print the counts, write nothing")
     args = parser.parse_args(argv)
+    if args.weeks < 1 or not args.id_prefix.endswith("-"):
+        parser.error("--weeks must be at least 1, and --id-prefix must end with '-'")
+    if args.id_prefix != ID_PREFIX and ID_PREFIX.startswith(args.id_prefix):
+        # Its delete step would take the sample's rows too.
+        parser.error(f"--id-prefix must not cover {ID_PREFIX}")
     sample = json.loads(args.sample.read_text(encoding="utf-8"))
     grafana = (args.grafana_url or sample["grafana"]).rstrip("/")
 
     rows: list[dict[str, Any]] = []
-    for team in sample["teams"]:
-        team_docs = team_rows(team, grafana)
-        rows += team_docs
-        per_operator = Counter(
-            f"{'v1' if r['index'] == ES_CONFIG.v1_index else 'v2'} {r['doc']['operator']}"
-            for r in team_docs
-        )
-        print(
-            f"{team['id']}: {len(team['alerts'])} alerts, {len(team_docs)} rows "
-            f"{dict(sorted(per_operator.items()))}"
-        )
-    print(f"total: {len(rows)} rows for {_iso_z(WEEK_START)} to {_iso_z(WEEK_END)}")
+    for week in range(args.weeks):
+        start = WEEK_START - week * WEEK
+        # The latest week keeps the plain prefix, so the sample's ids stay as they were.
+        prefix = args.id_prefix if week == 0 else f"{args.id_prefix}w{week}-"
+        for team in sample["teams"]:
+            team_docs = team_rows(team, grafana, start, prefix)
+            rows += team_docs
+            per_operator = Counter(
+                f"{'v1' if r['index'] == ES_CONFIG.v1_index else 'v2'} {r['doc']['operator']}"
+                for r in team_docs
+            )
+            print(
+                f"{_iso_z(start)[:10]} {team['id']}: {len(team['alerts'])} alerts, "
+                f"{len(team_docs)} rows {dict(sorted(per_operator.items()))}"
+            )
+    first = WEEK_START - (args.weeks - 1) * WEEK
+    print(f"total: {len(rows)} rows for {_iso_z(first)} to {_iso_z(WEEK_END)}")
     if args.dry_run:
         return 0
     if not LOCAL_ES.match(ES_URL):
         print("refusing: ES_URL is not a local mock endpoint", file=sys.stderr)
         return 2
-    print(f"deleted {delete_previous()} earlier {ID_PREFIX}* rows")
+    print(f"deleted {delete_previous(args.id_prefix)} earlier {args.id_prefix}* rows")
     bulk_load(rows)
     return 0
 
