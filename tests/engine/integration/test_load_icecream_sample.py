@@ -391,10 +391,12 @@ def test_the_cli_passes_grafana_url_on(
 
     assert main(["--sample", str(SAMPLE), "--grafana-url", "http://127.0.0.1:3400"]) == 0
     assert main(["--sample", str(SAMPLE)]) == 0
+    assert main(["--sample", str(SAMPLE), "--teams-only"]) == 0
 
     assert seen == [
-        {"big_week": None, "grafana_url": "http://127.0.0.1:3400"},
-        {"big_week": None, "grafana_url": None},  # the sample's own, as before
+        {"big_week": None, "grafana_url": "http://127.0.0.1:3400", "teams_only": False},
+        {"big_week": None, "grafana_url": None, "teams_only": False},  # the sample's own
+        {"big_week": None, "grafana_url": None, "teams_only": True},
     ]
 
 
@@ -492,3 +494,32 @@ def test_the_cli_refuses_another_database(
     monkeypatch.setenv("SQL_DATABASE", name)
     assert main(["--sample", str(SAMPLE)]) == 2
     assert "refusing" in capsys.readouterr().err
+
+
+def test_the_cloud_teams_load_without_weeks(db: Database) -> None:
+    """The five cloud teams: their teams, operators, folders, panels and migrations, no week."""
+    cloud_file = SAMPLE.with_name("cloud_teams.json")
+    if not cloud_file.exists():
+        pytest.skip(f"no cloud teams next to the sample: {cloud_file}")
+    cloud = json.loads(cloud_file.read_text(encoding="utf-8"))
+    ids = sorted(t["id"] for t in cloud["teams"])
+    before = _counts(db)
+    try:
+        load(db, cloud, teams_only=True)
+        where = "team_id IN ('" + "','".join(ids) + "')"
+        operators = db.query(
+            f"SELECT team_id, operator FROM team_operators WHERE {where} AND [schema] = 'v2'"
+        )
+        assert {r["team_id"]: r["operator"] for r in operators} == {
+            t["id"]: t["v2ops"][0] for t in cloud["teams"]
+        }
+        assert _one(db, f"SELECT COUNT(*) AS n FROM team_operators WHERE {where}") == {"n": 16}
+        assert _one(db, f"SELECT COUNT(*) AS n FROM team_folders WHERE {where}") == {"n": 9}
+        assert _one(db, f"SELECT COUNT(*) AS n FROM rule_migrations WHERE {where}") == {"n": 6}
+        assert _one(db, f"SELECT COUNT(*) AS n FROM runs WHERE {where}") == {"n": 0}
+        panels = _one(db, "SELECT panels FROM teams WHERE team_id = 'compute'")["panels"]
+        assert "NOT LIKE 'canary-%'" in panels
+    finally:
+        for team_id in ids:
+            loader._clear(db, team_id)
+    assert _counts(db) == before

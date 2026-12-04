@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from datetime import timedelta
 from typing import Any
 
+import pytest
 from scripts.generate_mock_alerts import ES_CONFIG
-from scripts.load_icecream_mock_alerts import ID_PREFIX, WEEK_END, WEEK_START, team_rows
+from scripts.load_icecream_mock_alerts import ID_PREFIX, WEEK_END, WEEK_START, main, team_rows
 from src.engine.domain.normalize import normalize_row
 from src.engine.rules.firing import firing_facts
 
@@ -77,3 +79,34 @@ def test_rows_follow_the_sample_alerts() -> None:
         "one": None,
     }
     assert facts["calm"].cycles == 12 and facts["flap"].cycles == 28
+
+
+def test_an_earlier_week_under_its_own_prefix() -> None:
+    """The cloud teams' four weeks: the same alerts a week earlier, ids under their prefix."""
+    week = timedelta(days=7)
+    team = {
+        **TEAM,
+        "rules": {
+            "r": {"uid": "rule-uid", "schema": "v1", "obs": {"severity": "warn"}},
+            "v2r": {
+                "uid": "v2-uid",
+                "schema": "v2",
+                "obs": {"severity": "critical", "Runbook_url": "https://runbooks.example/x"},
+            },
+        },
+        "alerts": [*TEAM["alerts"], {**_alert("rb", "v2", 4, 2, "1 h", None), "rule": "v2r"}],
+    }
+    rows = team_rows(team, "http://g", WEEK_START - week, "icecream-cloud-w1-")
+    assert all(row["doc"]["id"].startswith("icecream-cloud-w1-t-") for row in rows)
+    for row in rows:
+        schema = "v1" if row["index"] == ES_CONFIG.v1_index else "v2"
+        assert WEEK_START - week <= normalize_row(schema, row["doc"]).timestamp < WEEK_START
+    # A V2 row carries its rule's runbook; a rule without one leaves it empty.
+    runbooks = {r["doc"]["runbook_url"] for r in rows if r["index"] == ES_CONFIG.v2_index}
+    assert runbooks == {None, "https://runbooks.example/x"}
+
+
+@pytest.mark.parametrize("args", [["--weeks", "0"], ["--id-prefix", "icecream-"]])
+def test_a_bad_week_count_or_a_prefix_over_the_samples_is_refused(args: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        main(["--sample", "unused.json", "--dry-run", *args])

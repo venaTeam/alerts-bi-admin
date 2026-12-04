@@ -1,15 +1,19 @@
-"""Load the Icecream mock's six sample teams into SQL, through admin's own functions.
+"""Load the Icecream sample teams into SQL (the mock's six, or the five cloud teams).
 
 ``python scripts/load_icecream_sample.py --sample <mock_teams.json> [--big-week N]
-[--grafana-url URL]``
+[--grafana-url URL] [--teams-only]``
 
 The sample is the mock's invented data (icecream-backend ``local/sample/mock_teams.json``). For each
 team the loader clears the team's earlier rows (its ``team_changes`` too), writes the team (``import_registry``), six published
 weeks (``persist_run`` plus the rows Icecream reads), and the registry rows of its migrated rules.
 
+``--teams-only`` writes the teams, their folders, panels and migrated rules, and no week: for the
+five cloud teams (icecream-backend ``local/sample/cloud_teams.json``), whose weeks the engine's runs
+make from their mock alerts (``load_icecream_mock_alerts.py``). Their clear step deletes those runs too.
+
 Runs on the database of ``SQL_*``, and refuses any but the configured test database
 (``SQL_TEST_DATABASE``, whose name must contain "test", as ``reset_test_database`` requires) and
-``icecream_local``: the clear step deletes whatever runs and teams the sample's six team ids
+``icecream_local``: the clear step deletes whatever runs and teams the sample's team ids
 already have. A sample with another team id is refused too (exit 2).
 
 Not one transaction for a team: ``persist_run``, ``delete_run`` and ``import_registry`` each commit
@@ -35,7 +39,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from alerts_bi_operations.registry import LoadedRegistry, TeamEntry, snapshot_team_entry
+from alerts_bi_operations.registry import LoadedRegistry, Panel, TeamEntry, snapshot_team_entry
 from alerts_bi_shared.config.env import load_dotenv
 from alerts_bi_shared.config.sql import SqlConfig, load_sql_config
 from alerts_bi_shared.db.connection import Database, connect
@@ -59,10 +63,14 @@ from tests.engine.helpers.sql import sample_run
 #: The end of the latest week; week ``i`` ends ``7 * i`` days before it.
 END = datetime(2026, 11, 23)
 WEEKS = 6
-#: The only teams the loader clears and writes, and the only database besides the test one it runs on.
-TEAM_IDS = frozenset({"checkout", "payments", "batch", "data", "identity", "mobile"})
+#: The only teams the loader clears and writes (the mock's six, then the five cloud teams), and
+#: the only database besides the test one it runs on.
+TEAM_IDS = frozenset(
+    {"checkout", "payments", "batch", "data", "identity", "mobile"}
+    | {"streaming", "compute", "openshift", "object-storage", "llm-platform"}
+)
 DISPOSABLE_DATABASE = "icecream_local"
-STRANGER_TEAM = "refusing: the sample has a team that is not one of the six sample teams"
+STRANGER_TEAM = "refusing: the sample has a team that is not one of the sample teams"
 #: Written to ``teams.updated_by``, ``runs.app_version`` and ``review_publications.published_by``.
 ACTOR = "icecream-sample"
 #: The mock's own times of day for this week's alerts ("Nov 16, 08:12" to "Nov 22, 23:40").
@@ -250,6 +258,7 @@ def _registry(team: dict[str, Any]) -> LoadedRegistry:
         display_name=team["name"],
         v1_operators=tuple(team["v1ops"]),
         v2_operators=tuple(team["v2ops"]),
+        panels=tuple(Panel.from_dict(panel) for panel in team.get("panels", ())),
     )
     return LoadedRegistry({"teams": []}, ACTOR, "0" * 64, None, (entry,))
 
@@ -351,7 +360,7 @@ def _publish_week(
 
 
 def _check(sample: dict[str, Any], big_week: int | None) -> None:
-    """Refuse before anything is deleted: the clear step is only for the sample's six teams."""
+    """Refuse before anything is deleted: the clear step is only for the sample teams (TEAM_IDS)."""
     if strangers := {t["id"] for t in sample["teams"]} - TEAM_IDS:
         raise ValueError(f"not a sample team: {', '.join(sorted(strangers))}")
     if big_week is not None and big_week < 1:
@@ -370,6 +379,7 @@ def load(
     *,
     big_week: int | None = None,
     grafana_url: str | None = None,
+    teams_only: bool = False,
 ) -> None:
     _check(sample, big_week)
     grafana = (grafana_url or sample["grafana"]).rstrip("/")
@@ -381,7 +391,7 @@ def load(
             insert_rows(db, "team_folders", FOLDER_COLUMNS, _folders(team))
         weeks = rows = 0
         # A team with no alerts has no history either, so it has no published week.
-        for week in range(WEEKS if team["alerts"] else 0):
+        for week in range(WEEKS if team["alerts"] and not teams_only else 0):
             run_id = _run_id(team["id"], week)
             if week == 0:
                 big = big_week if team["id"] == "data" else None
@@ -415,6 +425,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--grafana-url", help="the Grafana the alert links point at (default: the sample's)"
     )
+    parser.add_argument(
+        "--teams-only", action="store_true", help="the teams and their rules only, no weeks"
+    )
     args = parser.parse_args(argv)
     load_dotenv()
     config = load_sql_config()
@@ -432,7 +445,13 @@ def main(argv: list[str] | None = None) -> int:
         print(STRANGER_TEAM, file=sys.stderr)
         return 2
     with connect(config) as db:
-        load(db, sample, big_week=args.big_week, grafana_url=args.grafana_url)
+        load(
+            db,
+            sample,
+            big_week=args.big_week,
+            grafana_url=args.grafana_url,
+            teams_only=args.teams_only,
+        )
     return 0
 
 
