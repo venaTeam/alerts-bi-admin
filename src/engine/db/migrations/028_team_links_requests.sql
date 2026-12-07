@@ -10,8 +10,10 @@
 -- the team that serves it. team_link_applications lists the applications of a link, in the order
 -- they were typed; a link with none serves every application. name_key is the trimmed,
 -- lower-cased application, and is unique within an L3 team, so one application cannot go to two
--- L2 teams of that team. Neither table has its own history: a change of either is recorded in
--- team_changes (migration 023), as every other edit of a team.
+-- L2 teams of that team. Deleting a link deletes its applications (ON DELETE CASCADE), so no
+-- application of a removed link can keep its name_key from being given to another L2 team.
+-- Neither table keeps a history of its own: an edit of a team that changes them will record the
+-- change in team_changes (migration 023), as every other edit of a team does.
 --
 -- migration_requests holds one row for each request. asked is the draft as the L2 team sent it
 -- and is never changed; final is what the owner approved, NULL until then. At most one request
@@ -44,7 +46,9 @@ CREATE TABLE team_link_applications (
     application NVARCHAR(200) NOT NULL,
     name_key    NVARCHAR(200) NOT NULL,
     CONSTRAINT pk_team_link_applications PRIMARY KEY (l3_team_id, l2_team_id, position),
-    CONSTRAINT uq_team_link_applications_name UNIQUE (l3_team_id, name_key)
+    CONSTRAINT uq_team_link_applications_name UNIQUE (l3_team_id, name_key),
+    CONSTRAINT fk_team_link_applications_link FOREIGN KEY (l3_team_id, l2_team_id)
+        REFERENCES team_links (l3_team_id, l2_team_id) ON DELETE CASCADE
 );
 
 CREATE TABLE migration_requests (
