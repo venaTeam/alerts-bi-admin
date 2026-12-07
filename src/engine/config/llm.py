@@ -71,7 +71,9 @@ def load_llm_config() -> LlmConfig:
         base_url=read_str("LLM_BASE_URL"),
         api_key=read_str("LLM_API_KEY"),
         model=read_str("LLM_MODEL"),
-        timeout_ms=read_int("LLM_TIMEOUT_MS", 120000),
+        # A reasoning model often needs more than 2 minutes for a batch; each timeout uses one
+        # of the batch's 3 attempts (production findings, 2026-12-07).
+        timeout_ms=read_int("LLM_TIMEOUT_MS", 300000),
         max_batch_size=max_batch_size,
         live_test=read_bool("LLM_LIVE_TEST", False),
         model_revision=revision,

@@ -28,6 +28,7 @@ from alerts_bi_operations.db.reports import (
 )
 from alerts_bi_shared.db.connection import Database
 from alerts_bi_shared.logging_setup import bind_log_context, log
+from sqlalchemy.exc import DBAPIError
 
 from .bulk import insert_rows
 from .icecream_models import build_icecream_alerts, write_icecream_alerts
@@ -319,6 +320,24 @@ def persist_run(db: Database, payload: PersistencePayload) -> None:
     once the report is rendered from SQL, which is exactly the failure the store exists to
     prevent.
     """
+    try:
+        _persist_run(db, payload)
+    except DBAPIError as exc:
+        # The connection waits unused through the model phase, which can take hours, and the
+        # server may close it by then. SQLAlchemy has already dropped the dead connection and
+        # opens a new one on the next statement; the transaction wrote nothing, so the run is
+        # stored again from the start instead of losing a whole week of model work.
+        if not exc.connection_invalidated:
+            raise
+        log.warn(
+            "run.persist_retried",
+            "The SQL connection was closed before the run was stored; storing it again on a "
+            "new connection",
+        )
+        _persist_run(db, payload)
+
+
+def _persist_run(db: Database, payload: PersistencePayload) -> None:
     run_id = payload.run["run_id"]
     bind_log_context(run_id=run_id, stage="persist")
     clock = time.monotonic()
