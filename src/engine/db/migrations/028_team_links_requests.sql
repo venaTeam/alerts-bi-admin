@@ -9,8 +9,10 @@
 -- team_links holds one row for each pair: l3_team_id is the team that owns the rules, l2_team_id
 -- the team that serves it. team_link_applications lists the applications of a link, in the order
 -- they were typed; a link with none serves every application. name_key is the trimmed,
--- lower-cased application, and is unique within an L3 team, so one application cannot go to two
--- L2 teams of that team. Deleting a link deletes its applications (ON DELETE CASCADE), so no
+-- lower-cased application, written by Icecream, and is unique within an L3 team, so one
+-- application cannot go to two L2 teams of that team. It has the binary collation, so the index
+-- compares exactly what Icecream lower-cased: two names that differ only under a case-insensitive
+-- collation ("strasse" and "straße") are two applications and cannot fail an insert. Deleting a link deletes its applications (ON DELETE CASCADE), so no
 -- application of a removed link can keep its name_key from being given to another L2 team.
 -- Neither table keeps a history of its own: an edit of a team that changes them will record the
 -- change in team_changes (migration 023), as every other edit of a team does.
@@ -44,7 +46,7 @@ CREATE TABLE team_link_applications (
     l2_team_id  NVARCHAR(128) COLLATE Latin1_General_100_BIN2 NOT NULL,
     position    INT           NOT NULL,
     application NVARCHAR(200) NOT NULL,
-    name_key    NVARCHAR(200) NOT NULL,
+    name_key    NVARCHAR(200) COLLATE Latin1_General_100_BIN2 NOT NULL,
     CONSTRAINT pk_team_link_applications PRIMARY KEY (l3_team_id, l2_team_id, position),
     CONSTRAINT uq_team_link_applications_name UNIQUE (l3_team_id, name_key),
     CONSTRAINT fk_team_link_applications_link FOREIGN KEY (l3_team_id, l2_team_id)

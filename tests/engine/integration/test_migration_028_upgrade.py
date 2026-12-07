@@ -216,7 +216,7 @@ def test_the_new_tables_have_the_planned_columns(upgraded: Database) -> None:
         "l2_team_id": "nvarchar(128) not null bin2",
         "position": "int not null",
         "application": "nvarchar(200) not null",
-        "name_key": "nvarchar(200) not null",
+        "name_key": "nvarchar(200) not null bin2",
     }
     assert _shapes(upgraded, "migration_requests") == {
         "id": "bigint not null",
@@ -337,6 +337,24 @@ def test_an_application_cannot_go_to_two_l2_teams_of_one_l3_team(upgraded: Datab
         _application(upgraded, l3, ops_a, "KAFKA", position=1)
     upgraded.rollback()
     assert _applications(upgraded, l3) == ["Kafka"]
+
+
+def test_name_keys_compare_exactly_not_by_a_case_insensitive_collation(
+    upgraded: Database,
+) -> None:
+    # A case-insensitive collation equates "strasse" and "straße"; the binary one keeps them apart,
+    # so the index compares what Icecream lower-cased and an insert cannot fail on a near twin.
+    l3, ops_a, ops_b = _team(upgraded, "L3"), _team(upgraded, "L2"), _team(upgraded, "L2")
+    _link(upgraded, l3, ops_a)
+    _link(upgraded, l3, ops_b)
+    _application(upgraded, l3, ops_a, "strasse")
+    _application(upgraded, l3, ops_b, "straße")
+    upgraded.commit()
+    assert sorted(_applications(upgraded, l3)) == ["strasse", "straße"]
+    # The same key twice is still refused, whoever holds it.
+    with pytest.raises(IntegrityError):
+        _application(upgraded, l3, ops_b, " STRASSE ", position=1)
+    upgraded.rollback()
 
 
 def test_the_same_application_can_go_to_another_l3_team(upgraded: Database) -> None:
