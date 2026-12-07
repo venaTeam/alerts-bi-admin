@@ -123,9 +123,9 @@ def upgraded() -> Iterator[Database]:
         db.rollback()
 
     applied, _already = migrations.migrate(CONFIG.sql, DB)
-    assert applied == ["027_rule_changes"]
+    assert applied == ["027_rule_changes", "028_team_links_requests"]
     with connect(CONFIG.sql, DB) as db:
-        assert migrations.current_revision(db) == "027_rule_changes"
+        assert migrations.current_revision(db) == "028_team_links_requests"
         assert _counts(db) == before
         check_schema(db)
         yield db

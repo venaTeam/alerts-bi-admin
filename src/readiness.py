@@ -69,7 +69,7 @@ REQUIRED_COLUMNS: dict[str, str] = {
     "weekly_review_log": "log_id, invoked_at, team_id, window_end, outcome, run_id, detail",
     "teams": (
         "team_id, display_name, name_key, weekly_enabled, v1_rule_effort_days, panels, version, "
-        "created_at, updated_at, updated_by"
+        "created_at, updated_at, updated_by, team_level"
     ),
     "team_operators": "team_id, schema, position, operator",
     "team_folders": "team_id, position, folder_uid, url",
@@ -90,6 +90,12 @@ REQUIRED_COLUMNS: dict[str, str] = {
     "rule_changes": (
         "id, rule_uid, rule_title, folder_uid, team_id, action, fields, reopened_original_uid, "
         "changed_by, changed_at"
+    ),
+    "team_links": "l3_team_id, l2_team_id",
+    "team_link_applications": "l3_team_id, l2_team_id, position, application, name_key",
+    "migration_requests": (
+        "id, rule_uid, rule_title, folder_uid, from_team_id, to_team_id, state, asked, final, "
+        "note, requested_by, requested_at, decided_by, decided_at, reason, copy_uid"
     ),
 }
 
@@ -115,6 +121,7 @@ def check_schema(db: Database) -> None:
         "025_web_sessions",
         "026_rule_migrations",
         "027_rule_changes",
+        "028_team_links_requests",
     ):
         if (
             db.query_one(

@@ -602,7 +602,7 @@ oc exec -n "$NS" deploy/alerts-bi-admin -c admin -- alerts-bi-admin weekly --dry
 oc exec -n "$NS" deploy/alerts-bi-admin -c admin -- alerts-bi-admin weekly-status
 ```
 
-Expect every migration `applied` (the last one `027_rule_changes`), `registry db is valid` with the
+Expect every migration `applied` (the last one `028_team_links_requests`), `registry db is valid` with the
 expected teams and the same hashes as the file (6.7), the due weeks listed without anything being run, and each enrolled
 team's latest published week.
 

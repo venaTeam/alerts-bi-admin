@@ -130,10 +130,11 @@ def test_016_upgrades_a_populated_database_and_readiness_requires_it(
         "025_web_sessions",
         "026_rule_migrations",
         "027_rule_changes",
+        "028_team_links_requests",
     ]
 
     with connect(CONFIG.sql, DB) as db:
-        assert migrations.current_revision(db) == "027_rule_changes"
+        assert migrations.current_revision(db) == "028_team_links_requests"
         assert _counts(db) == before
         check_schema(db)
         stored = db.query(
@@ -222,7 +223,8 @@ def test_a_failed_016_rolls_back_completely_and_a_retry_applies_it(
         "025_web_sessions",
         "026_rule_migrations",
         "027_rule_changes",
+        "028_team_links_requests",
     ]
     with connect(CONFIG.sql, DB) as db:
-        assert migrations.current_revision(db) == "027_rule_changes"
+        assert migrations.current_revision(db) == "028_team_links_requests"
         assert _counts(db) == before
