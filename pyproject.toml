@@ -5,8 +5,8 @@ description = "Unified Alerts BI operator, analysis, migrations and weekly sched
 requires-python = ">=3.12"
 readme = "README.md"
 dependencies = [
-    "alerts-bi-shared==0.1.10",
-    "alerts-bi-operations==0.2.9",
+    "alerts-bi-shared==0.1.11",
+    "alerts-bi-operations==0.2.10",
     "elasticsearch>=8.15,<9",
     "openai>=1.55,<2",
     "sqlalchemy>=2.0,<3",
@@ -22,6 +22,8 @@ alerts-bi-admin = "alerts_bi_admin.cli:run_cli"
 
 [dependency-groups]
 dev = ["pytest>=8.3,<9", "ruff>=0.8,<0.13", "mypy>=1.13,<2", "httpx>=0.27,<1", "types-jsonschema>=4.23"]
+# Local runs only (LLM_PROVIDER=anthropic): the production image installs --only main, without it.
+anthropic = ["anthropic>=1,<2"]
 
 [tool.poetry.dependencies]
 alerts-bi-shared = {path = "packages/shared", develop = true}

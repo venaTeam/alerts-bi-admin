@@ -8,6 +8,7 @@ application reads must be in config.env.example or secrets.env.example.
 from __future__ import annotations
 
 import re
+import shlex
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -16,6 +17,7 @@ from typing import Any
 import alerts_bi_shared.config.sql as sql_config
 import alerts_bi_shared.db.connection as connection
 import pytest
+from src.cli import build_parser
 
 ROOT = Path(__file__).resolve().parents[2]
 DEPLOY = ROOT / "deploy" / "openshift"
@@ -159,6 +161,31 @@ def test_the_console_has_no_login_proxy_or_client_allowlist() -> None:
     assert "tls: {termination: edge, insecureEdgeTerminationPolicy: Redirect}" in objects
 
 
+def test_admin_starts_without_configmap() -> None:
+    # The console, worker and weekly job read teams from SQL; only admin-job.yaml mounts the
+    # file, for `teams import`.
+    objects, _ = _template("admin.yaml")
+    for absent in ("alerts-bi-registry", "--registry", "ADMIN_REGISTRY_PATH", "name: registry"):
+        assert absent not in objects, absent
+    # A Job reads teams from SQL too; only a command given --registry reads the mounted file.
+    job, _ = _template("admin-job.yaml")
+    assert "ADMIN_REGISTRY_PATH" not in job
+    assert "{name: registry, mountPath: /etc/alerts-bi, readOnly: true}" in job
+    runbook = (DEPLOY / "README.md").read_text("utf-8")
+    for command in ("teams import", "registry check"):
+        jobs = re.findall(rf"^admin_job \S+ {command}.*$", runbook, flags=re.MULTILINE)
+        assert jobs, command
+        assert all(j.endswith(" --registry /etc/alerts-bi/teams.json") for j in jobs), jobs
+
+
+def test_every_command_the_runbook_runs_as_a_job_is_one_the_cli_has() -> None:
+    runbook = (DEPLOY / "README.md").read_text("utf-8")
+    commands = re.findall(r"^admin_job \S+ (.+)$", runbook, flags=re.MULTILINE)
+    assert "icecream backfill" in commands
+    for command in commands:
+        assert build_parser().parse_args(shlex.split(command)).command
+
+
 def test_the_init_container_runs_the_integration_tested_setup_command() -> None:
     objects, _ = _template("admin.yaml")
     commands = re.findall(r"- '(exec alerts-bi-admin db setup[^\n]+)'", objects)
@@ -241,6 +268,22 @@ def test_the_logging_template_and_its_values_example_agree() -> None:
     assert re.findall(r"^\s*image: (.+)$", objects, flags=re.MULTILINE) == ['"${LOGS_IMAGE}"']
 
 
+def test_the_buffer_volume_has_room_for_every_output_at_its_limit() -> None:
+    # Each [OUTPUT] may keep LOGS_BUFFER_LIMIT on the volume, so a new stream needs more volume.
+    _, parameters = _template("logging.yaml")
+
+    def size(name: str) -> int:
+        match = re.fullmatch(r"(\d+)([MG])i?", _default(parameters[name]))
+        assert match, name
+        return int(match[1]) * {"M": 1024**2, "G": 1024**3}[match[2]]
+
+    outputs = len([s for s in _fluent_bit_sections() if s["_section"] == "OUTPUT"])
+    assert size("LOGS_BUFFER_VOLUME") > outputs * size("LOGS_BUFFER_LIMIT")
+    rule = {3: "three", 4: "four"}[outputs]
+    assert f"at least {rule} times" in parameters["LOGS_BUFFER_VOLUME"]["description"]
+    assert f"at least {rule} times" in (DEPLOY / "logging-values.env.example").read_text("utf-8")
+
+
 def test_the_collector_reads_only_documented_objects_and_settings() -> None:
     objects, _ = _template("logging.yaml")
     referenced = set(_OBJECT_REFERENCE.findall(objects))
@@ -258,7 +301,7 @@ def test_the_collector_reads_only_documented_objects_and_settings() -> None:
 
 def test_only_the_alerts_bi_pods_may_reach_the_collector() -> None:
     # The HTTP input has no authentication: the NetworkPolicy admits exactly the pods that
-    # send records (admin console and worker, weekly CronJob, one-off Jobs, portal).
+    # send records (admin console and worker, weekly CronJob, one-off Jobs, portal, Icecream).
     objects, _ = _template("logging.yaml")
     policy = objects[objects.index("kind: NetworkPolicy") :]
     assert "podSelector: {matchLabels: {app: alerts-bi-logs}}" in policy
@@ -272,7 +315,12 @@ def test_only_the_alerts_bi_pods_may_reach_the_collector() -> None:
         )
     }
     # The portal's Deployment lives in alerts-bi-portal; its pods are labelled alerts-bi-portal.
-    assert {value.strip() for value in allowed.split(",")} == senders | {"alerts-bi-portal"}
+    # The Icecream backend's Template is icecream-backend's (deploy/openshift/icecream.yaml,
+    # whose test compares this label): its pods are labelled icecream-backend.
+    assert {value.strip() for value in allowed.split(",")} == senders | {
+        "alerts-bi-portal",
+        "icecream-backend",
+    }
     assert re.findall(r"port: (\d+)\}", policy) == ["9880", "2020"]
     runbook = (DEPLOY / "README.md").read_text("utf-8")
     assert (
@@ -306,3 +354,11 @@ def test_each_stream_has_its_own_output_and_the_apps_post_to_the_service() -> No
     assert "{name: http, port: 9880, targetPort: 9880}" in objects
     config = _env_example("config.env.example", include_commented=True)
     assert config["LOG_FORWARD_URL"] == "http://alerts-bi-logs:9880"
+
+
+def test_the_sql_encryption_section_names_the_icecream_backend() -> None:
+    # The Icecream backend reads SQL_ENCRYPT from its own ConfigMap, so turning TLS on here is
+    # not done until its Template is changed too (icecream-backend's deploy/openshift).
+    runbook = (DEPLOY / "README.md").read_text("utf-8")
+    section = runbook.partition("## 11. Turn on SQL encryption")[2].partition("\n## 12.")[0]
+    assert "icecream-config" in section and "icecream-backend" in section

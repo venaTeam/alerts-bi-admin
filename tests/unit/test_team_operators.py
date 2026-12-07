@@ -11,10 +11,10 @@ from alerts_bi_operations.registry import TeamEntry
 from src import pages
 from src.summary import snapshot_operators
 
-LEGACY = TeamEntry("legacy", "Legacy Batch Jobs", ("batch-team", "BATCH_JOBS", "<b>"), None)
-CHECKOUT = TeamEntry("checkout", "Checkout", ("platform-ops", "batch-team"), "checkout")
-FULFILMENT = TeamEntry("fulfilment", "Fulfilment", ("platform-ops",), "BATCH_JOBS")
-EMPTY = TeamEntry("search", "Search", (), None)
+LEGACY = TeamEntry("legacy", "Legacy Batch Jobs", ("batch-team", "BATCH_JOBS", "<b>"), ())
+CHECKOUT = TeamEntry("checkout", "Checkout", ("platform-ops", "batch-team"), ("checkout",))
+FULFILMENT = TeamEntry("fulfilment", "Fulfilment", ("platform-ops",), ("BATCH_JOBS",))
+EMPTY = TeamEntry("search", "Search", (), ())
 TEAMS = (LEGACY, CHECKOUT, FULFILMENT, EMPTY)
 RUN = {
     "window_start": datetime(2026, 10, 12, tzinfo=UTC),
@@ -105,3 +105,27 @@ def test_snapshot_operators_reads_only_a_listed_entry() -> None:
     assert snapshot_operators(json.dumps({**entry, "v1_operators": ["a", None]})) is None
     assert snapshot_operators(json.dumps({**entry, "v2_operator": 5})) is None
     assert snapshot_operators(None) is None
+
+
+def test_every_v2_operator_is_shown_and_shared_ones_are_named() -> None:
+    two = TeamEntry("orders", "Orders", (), ("orders-v2", "checkout"))
+    teams = (*TEAMS, two)
+    html = pages.operators_panel("orders", teams, "1", None, RUN, ((), "orders-v2"))
+    assert "<dt>v2 operators (2)</dt>" in html
+    chips = re.findall(r'<span class="abi-chip abi-mono">([^<]*)</span>', html)
+    assert chips == ["orders-v2", "checkout"]
+    text = _text(html)
+    # The second operator is Checkout's v2 operator too.
+    assert "checkout is also listed for Checkout." in text
+    # The snapshot names only the first v2 operator, so an unchanged week adds no note.
+    assert "abi-note" not in html
+    assert "orders-v2" in _text(pages.operators_panel("orders", teams, "1", None, RUN, None))
+
+
+def test_a_one_operator_team_keeps_its_panel() -> None:
+    html = _panel("checkout", frozen=(CHECKOUT.v1_operators, "checkout"))
+    assert (
+        '<dt>v2 operator</dt><dd><ul class="abi-op-list"><li>'
+        '<span class="abi-chip abi-mono">checkout</span></li></ul></dd>'
+    ) in html
+    assert "v2 operators" not in html and "abi-note" not in html

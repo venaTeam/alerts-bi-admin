@@ -16,6 +16,8 @@ __all__ = ["MAX_BATCH_SIZE_CEILING", "MAX_CONCURRENCY", "LlmConfig", "load_llm_c
 #: Hard ceiling from design section 5.1. Configuration may lower it, never raise it.
 MAX_BATCH_SIZE_CEILING = 200
 
+LLM_PROVIDERS = ("openai", "anthropic")
+
 #: Most batches of one run waiting on the model at once (design "Parallel model requests
 #: within a run", 2026-10-27).
 MAX_CONCURRENCY = 8
@@ -34,6 +36,8 @@ class LlmConfig:
     max_completion_tokens: int | None = None
     concurrency: int = 1
     """Batches of one run sent at once. It shapes no batch, so the run audit omits it."""
+    provider: str = "openai"
+    """Which adapter calls the model: ``openai`` (OpenAI-compatible) or ``anthropic``."""
 
 
 def load_llm_config() -> LlmConfig:
@@ -59,15 +63,21 @@ def load_llm_config() -> LlmConfig:
         raise ValueError(
             f"LLM_CONCURRENCY must be between 1 and {MAX_CONCURRENCY}, got {concurrency}"
         )
+    provider = read_str("LLM_PROVIDER", "openai")
+    if provider not in LLM_PROVIDERS:
+        raise ValueError("LLM_PROVIDER must be openai or anthropic")
     return LlmConfig(
         enabled=read_bool("LLM_ENABLED", False),
         base_url=read_str("LLM_BASE_URL"),
         api_key=read_str("LLM_API_KEY"),
         model=read_str("LLM_MODEL"),
-        timeout_ms=read_int("LLM_TIMEOUT_MS", 120000),
+        # A reasoning model often needs more than 2 minutes for a batch; each timeout uses one
+        # of the batch's 3 attempts (production findings, 2026-12-07).
+        timeout_ms=read_int("LLM_TIMEOUT_MS", 300000),
         max_batch_size=max_batch_size,
         live_test=read_bool("LLM_LIVE_TEST", False),
         model_revision=revision,
         max_completion_tokens=token_limit or None,
         concurrency=concurrency,
+        provider=provider,
     )

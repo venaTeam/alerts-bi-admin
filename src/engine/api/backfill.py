@@ -17,7 +17,6 @@ from uuid import uuid4
 from alerts_bi_operations.registry import (
     LoadedRegistry,
     RegistryError,
-    load_registry,
     select_team,
 )
 from alerts_bi_shared.db.connection import Database, connect
@@ -28,6 +27,7 @@ from alerts_bi_shared.window import build_run_window
 from fastapi import HTTPException
 
 from ..config import ApiSettings
+from ..db.teams import load_team_registry
 from ..run.orchestrator import compute_run_id
 from ..weekly.plan import RETENTION_DAYS, is_week_boundary, latest_week_end
 from .jobs import ACTIVE_STATES, NO_REQUESTER, get_job, lock_team_queue, matching_submission
@@ -115,9 +115,8 @@ def _check_retained(weeks: Sequence[datetime], now: datetime) -> None:
 
 def _registry(settings: ApiSettings, team_id: str) -> LoadedRegistry:
     try:
-        registry = (
-            load_registry(settings.registry_path) if settings.registry_path else load_registry()
-        )
+        with connect(settings.config.sql, settings.target_database) as db:
+            registry = load_team_registry(db, settings.registry_path)
         select_team(registry, team_id)
     except RegistryError as exc:
         raise HTTPException(400, str(exc)) from None
@@ -141,7 +140,7 @@ def _run_ids(
             team_id=team_id,
             run_at=window.run_at,
             window_start=window.window_start,
-            registry_sha256=registry.file_sha256,
+            registry_sha256=registry.entry_sha256(team_id),
             model_version=model_version,
         )
     return result
@@ -312,7 +311,7 @@ def submit_backfill(
                 team_id=team_id,
                 end=end,
                 llm=llm,
-                registry_sha256=registry.file_sha256,
+                registry_sha256=registry.entry_sha256(team_id),
                 run_id=run_ids[end],
                 now=submitted,
             )
@@ -464,7 +463,7 @@ def retry_backfill(
                     team_id=team_id,
                     end=end,
                     llm=llm,
-                    registry_sha256=registry.file_sha256,
+                    registry_sha256=registry.entry_sha256(team_id),
                     run_id=run_ids[end],
                     now=submitted,
                 )

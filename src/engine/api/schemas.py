@@ -48,7 +48,7 @@ class TeamOut(BaseModel):
     team_id: str
     display_name: str
     v1_operators: list[str]
-    v2_operator: str | None
+    v2_operators: list[str]
     panels: int
 
 

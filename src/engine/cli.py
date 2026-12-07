@@ -20,11 +20,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from alerts_bi_shared.config.env import read_str
-from alerts_bi_shared.db.connection import connect
+from alerts_bi_shared.db.connection import Database, connect
 from alerts_bi_shared.logging_setup import bind_log_context, log
 from alerts_bi_shared.timefmt import iso_instant
 
 from .config import AppConfig, load_config
+from .db.icecream_models import backfill_icecream_alerts
 from .db.migrate import (
     applied_migrations,
     current_revision,
@@ -50,7 +51,7 @@ def add_commands(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]
     run.add_argument("--team", required=True, help="registry team_id; never defaults")
     run.add_argument("--run-at", help="Monday 00:00 UTC; defaults to the latest completed Monday")
     run.add_argument("--out", help="also export the three CSVs to this directory")
-    run.add_argument("--registry", help="registry path; default config/teams.json")
+    run.add_argument("--registry", help="registry file instead of the teams in SQL")
     run.add_argument("--database", help="target database; default SQL_DATABASE")
     llm = run.add_mutually_exclusive_group()
     llm.add_argument(
@@ -93,6 +94,14 @@ def add_commands(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]
     grant.add_argument("--database", help="target database; default SQL_DATABASE")
     grant.add_argument("--login", help="login; default PORTAL_SQL_USER or alerts_bi_portal")
 
+    icecream = subparsers.add_parser("icecream", help="the rows Icecream reads")
+    icecream_subparsers = icecream.add_subparsers(dest="icecream_command", required=True)
+    backfill = icecream_subparsers.add_parser(
+        "backfill",
+        help="give each completed run stored before 024 its Icecream rows; safe to repeat",
+    )
+    backfill.add_argument("--database", help="target database; default SQL_DATABASE")
+
     weekly = subparsers.add_parser(
         "weekly",
         help="run and publish every due Monday-to-Monday UTC week of every enrolled team",
@@ -108,7 +117,7 @@ def add_commands(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]
         "--dry-run", action="store_true", help="show the due weeks without running anything"
     )
     weekly.add_argument("--out", help="also export each week's CSVs under this directory")
-    weekly.add_argument("--registry", help="registry path; default config/teams.json")
+    weekly.add_argument("--registry", help="registry file instead of the teams in SQL")
     weekly.add_argument("--database", help="target database; default SQL_DATABASE")
     weekly_llm = weekly.add_mutually_exclusive_group()
     weekly_llm.add_argument(
@@ -123,7 +132,7 @@ def add_commands(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]
     weekly_status = subparsers.add_parser(
         "weekly-status", help="each enrolled team's latest published week and schedule outcome"
     )
-    weekly_status.add_argument("--registry", help="registry path; default config/teams.json")
+    weekly_status.add_argument("--registry", help="registry file instead of the teams in SQL")
     weekly_status.add_argument("--database", help="target database; default SQL_DATABASE")
 
     verify = subparsers.add_parser(
@@ -293,6 +302,23 @@ def _command_db(args: argparse.Namespace, config: AppConfig) -> int:
     return 0
 
 
+def _command_icecream(args: argparse.Namespace, config: AppConfig) -> int:
+    def stored(db: Database) -> int:
+        with db.transaction():
+            row = db.query_one("SELECT COUNT_BIG(*) AS n FROM run_icecream_alerts")
+        return int(row["n"]) if row else 0
+
+    started = time.monotonic()
+    with connect(config.sql, _target_database(args, config)) as db:
+        before = stored(db)
+        runs = backfill_icecream_alerts(db)
+        rows = stored(db) - before
+    sys.stdout.write(
+        f"filled {runs} runs with {rows} rows in {time.monotonic() - started:.1f} seconds\n"
+    )
+    return 0
+
+
 def _migrate(config: AppConfig, database: str) -> tuple[list[str], list[str], float]:
     """Apply pending migrations; a failure is reported by the CLI under stage ``migrate``."""
     bind_log_context(stage="migrate")
@@ -375,12 +401,12 @@ def _command_weekly(args: argparse.Namespace, config: AppConfig) -> int:
 def _command_weekly_status(args: argparse.Namespace, config: AppConfig) -> int:
     from .weekly.runner import enrolled_teams, next_due
 
-    teams = enrolled_teams(args.registry or read_str("ADMIN_REGISTRY_PATH") or None)
-    if not teams:
-        sys.stdout.write("no team is enrolled for the weekly review\n")
-        return 0
     now = datetime.now(UTC)
     with connect(config.sql, _target_database(args, config)) as db:
+        teams = enrolled_teams(db, args.registry or read_str("ADMIN_REGISTRY_PATH") or None)
+        if not teams:
+            sys.stdout.write("no team is enrolled for the weekly review\n")
+            return 0
         for team in teams:
             latest = db.query_one(
                 "SELECT MAX(window_end) AS latest FROM review_publications "
@@ -394,7 +420,7 @@ def _command_weekly_status(args: argparse.Namespace, config: AppConfig) -> int:
                 {"t": team.team_id},
             )
             published = _instant(latest_end) if latest_end else "nothing published"
-            due = _instant(next_due(latest_end, now))
+            due = _instant(next_due(latest_end, now, created_at=team.created_at))
             outcome = (
                 f"{last['outcome']} ({_instant(last['invoked_at'])})"
                 + (f": {last['detail']}" if last["detail"] else "")
@@ -433,7 +459,9 @@ def _command_verify(args: argparse.Namespace, config: AppConfig) -> int:
     return 1
 
 
-ENGINE_COMMANDS = frozenset({"run", "report", "db", "weekly", "weekly-status", "verify-acceptance"})
+ENGINE_COMMANDS = frozenset(
+    {"run", "report", "db", "icecream", "weekly", "weekly-status", "verify-acceptance"}
+)
 
 
 def dispatch(args: argparse.Namespace) -> int:
@@ -442,6 +470,7 @@ def dispatch(args: argparse.Namespace) -> int:
         "run": _command_run,
         "report": _command_report,
         "db": _command_db,
+        "icecream": _command_icecream,
         "weekly": _command_weekly,
         "weekly-status": _command_weekly_status,
         "verify-acceptance": _command_verify,

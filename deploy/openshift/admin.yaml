@@ -65,12 +65,11 @@ objects:
           containers:
             - name: admin
               image: "${ADMIN_IMAGE}"
-              command: ["alerts-bi-admin", "serve", "--registry", "/etc/alerts-bi/teams.json"]
+              command: ["alerts-bi-admin", "serve"]
               env:
                 # The Service and Route reach the pod address; the console has no login.
                 - {name: ADMIN_HOST, value: "0.0.0.0"}
                 - {name: ADMIN_PORT, value: "8200"}
-                - {name: ADMIN_REGISTRY_PATH, value: /etc/alerts-bi/teams.json}
                 - name: ADMIN_SECRET
                   valueFrom: {secretKeyRef: {name: alerts-bi-admin-secrets, key: ADMIN_SECRET}}
               envFrom:
@@ -78,7 +77,6 @@ objects:
                 - secretRef: {name: alerts-bi-secrets}
               ports: [{containerPort: 8200, name: http}]
               volumeMounts:
-                - {name: registry, mountPath: /etc/alerts-bi, readOnly: true}
                 - {name: ca-bundle, mountPath: /etc/alerts-bi-ca, readOnly: true}
               # TCP probes on the listener only. /healthz also needs Elasticsearch, and an ES
               # outage must not take the publish/withdraw/decide pages offline. README.md checks it.
@@ -98,14 +96,11 @@ objects:
                 capabilities: {drop: [ALL]}
             - name: run-worker
               image: "${ADMIN_IMAGE}"
-              command: ["alerts-bi-admin", "run-worker", "--registry", "/etc/alerts-bi/teams.json"]
-              env:
-                - {name: ADMIN_REGISTRY_PATH, value: /etc/alerts-bi/teams.json}
+              command: ["alerts-bi-admin", "run-worker"]
               envFrom:
                 - configMapRef: {name: alerts-bi-config}
                 - secretRef: {name: alerts-bi-secrets}
               volumeMounts:
-                - {name: registry, mountPath: /etc/alerts-bi, readOnly: true}
                 - {name: ca-bundle, mountPath: /etc/alerts-bi-ca, readOnly: true}
               resources:
                 requests: {cpu: "${ANALYSIS_CPU_REQUEST}", memory: "${WORKER_MEMORY_REQUEST}"}
@@ -114,7 +109,6 @@ objects:
                 allowPrivilegeEscalation: false
                 capabilities: {drop: [ALL]}
           volumes:
-            - {name: registry, configMap: {name: alerts-bi-registry}}
             # Optional private CA bundle for ES_CA_CERT / SSL_CERT_FILE; absent means an empty directory.
             - {name: ca-bundle, configMap: {name: alerts-bi-ca-bundle, optional: true}}
 
@@ -176,14 +170,11 @@ objects:
               containers:
                 - name: weekly
                   image: "${ADMIN_IMAGE}"
-                  command: ["alerts-bi-admin", "weekly", "--registry", "/etc/alerts-bi/teams.json"]
-                  env:
-                    - {name: ADMIN_REGISTRY_PATH, value: /etc/alerts-bi/teams.json}
+                  command: ["alerts-bi-admin", "weekly"]
                   envFrom:
                     - configMapRef: {name: alerts-bi-config}
                     - secretRef: {name: alerts-bi-secrets}
                   volumeMounts:
-                    - {name: registry, mountPath: /etc/alerts-bi, readOnly: true}
                     - {name: ca-bundle, mountPath: /etc/alerts-bi-ca, readOnly: true}
                   resources:
                     requests: {cpu: "${ANALYSIS_CPU_REQUEST}", memory: "${ANALYSIS_MEMORY_REQUEST}"}
@@ -192,7 +183,6 @@ objects:
                     allowPrivilegeEscalation: false
                     capabilities: {drop: [ALL]}
               volumes:
-                - {name: registry, configMap: {name: alerts-bi-registry}}
                 - {name: ca-bundle, configMap: {name: alerts-bi-ca-bundle, optional: true}}
 
 parameters:

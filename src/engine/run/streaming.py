@@ -61,6 +61,8 @@ class StreamIdentity:
     max_clear_cycles_24h: int = 0
     max_episode_firing_rows: int = 0
     open_since: datetime | None = None
+    cycles: int = 0
+    active_seconds: int = 0
     fire_pattern: str | None = None
     unseen: bool | None = None
 
@@ -201,6 +203,8 @@ class SchemaAccumulator:
             identity.max_clear_cycles_24h = facts.max_clear_cycles_24h
             identity.max_episode_firing_rows = facts.max_episode_firing_rows
             identity.open_since = facts.open_since
+            identity.cycles = facts.cycles
+            identity.active_seconds = facts.active_seconds
             identity.fire_pattern = facts.pattern
             if facts.pattern:
                 evidence = {
@@ -325,7 +329,7 @@ def analyze_team(
     result = {}
     for schema, operators in (
         ("v1", team.v1_operators),
-        ("v2", [] if team.v2_operator is None else [team.v2_operator]),
+        ("v2", team.v2_operators),
     ):
         analysis = SchemaAccumulator(schema, window, team.panels_for(schema))
         bind_log_context(stage=f"es:{schema}")

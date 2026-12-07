@@ -19,7 +19,7 @@ from typing import Any
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from alerts_bi_operations.registry import RegistryError, load_registry, select_team
+from alerts_bi_operations.registry import RegistryError, select_team
 from alerts_bi_shared.db.connection import Database, connect
 from alerts_bi_shared.hashing import sha256_text
 from alerts_bi_shared.logging_setup import log, log_context
@@ -30,6 +30,7 @@ from sqlalchemy.exc import DBAPIError
 
 from ..config import ApiSettings
 from ..db.llm_audit import ReviewSettingsChanged
+from ..db.teams import load_team_registry
 from ..run.orchestrator import compute_run_id
 from ..weekly.runner import (
     BACKFILL_YIELD_RESOURCE,
@@ -179,9 +180,7 @@ def _admit(
 ) -> dict[str, Any]:
     """Validate the team, capture the run identity and store one submission row."""
     try:
-        registry = (
-            load_registry(settings.registry_path) if settings.registry_path else load_registry()
-        )
+        registry = load_team_registry(db, settings.registry_path)
         select_team(registry, body.team)
     except RegistryError as exc:
         raise HTTPException(400, str(exc)) from None
@@ -197,7 +196,7 @@ def _admit(
         team_id=body.team,
         run_at=window.run_at,
         window_start=window.window_start,
-        registry_sha256=registry.file_sha256,
+        registry_sha256=registry.entry_sha256(body.team),
         model_version=model_version,
     )
     if not lock_team_queue(db, body.team):
@@ -235,7 +234,7 @@ def _admit(
             "team": body.team,
             "at": run_at.replace(tzinfo=None),
             "mode": body.llm,
-            "registry": registry.file_sha256,
+            "registry": registry.entry_sha256(body.team),
             "run": run_id,
             "status": status,
             "slot": 1 if status == "pending" else None,
@@ -693,10 +692,9 @@ def _run_job(settings: ApiSettings, db: Database, job: dict[str, Any]) -> None:
     )
     clock = time.monotonic()
     try:
-        registry = (
-            load_registry(settings.registry_path) if settings.registry_path else load_registry()
-        )
-        if registry.file_sha256 != job["registry_sha256"]:
+        registry = load_team_registry(db, settings.registry_path)
+        # A job submitted before teams moved to SQL holds the whole file's hash, never equal.
+        if registry.entry_sha256(job["team_id"]) != job["registry_sha256"]:
             raise ValueError("Registry changed since submission. Start a new run.")
         body = RunRequest(team=job["team_id"], run_at=job["run_at"], llm=job["llm_mode"])
         execute_request(settings, db, body, expected_run_id=str(job["run_id"]))
@@ -827,10 +825,10 @@ def check_concurrency(settings: ApiSettings, concurrency: int) -> None:
 def _log_worker_started(settings: ApiSettings, poll_seconds: float, concurrency: int) -> None:
     config = settings.config
     try:
-        registry = (
-            load_registry(settings.registry_path) if settings.registry_path else load_registry()
-        )
-        registry_version: str | None = registry.registry_version
+        with connect(config.sql, settings.target_database) as db:
+            registry_version: str | None = load_team_registry(
+                db, settings.registry_path
+            ).registry_version
     except Exception as exc:
         # Each job loads the registry itself and fails with the reason; say so up front.
         log.warn("worker.registry_unreadable", "The team registry cannot be read", exc=exc)
@@ -849,7 +847,7 @@ def _log_worker_started(settings: ApiSettings, poll_seconds: float, concurrency:
         es=_host_and_port(config.es.url),
         indexes=[config.es.v1_index, config.es.v2_index],
         llm=config.llm.model if config.llm.enabled else "disabled",
-        registry=settings.registry_path or "packaged",
+        registry=settings.registry_path or "sql",
         registry_version=registry_version,
     )
 

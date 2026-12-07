@@ -290,8 +290,7 @@ def read_team_alerts(
     page_size: int | None = None,
 ) -> dict[str, ReadResult]:
     """Read both schemas for one selected team."""
-    v2_operators = [] if team.v2_operator is None else [team.v2_operator]
     return {
         "v1": read_schema(client, "v1", team.v1_operators, window, page_size),
-        "v2": read_schema(client, "v2", v2_operators, window, page_size),
+        "v2": read_schema(client, "v2", team.v2_operators, window, page_size),
     }

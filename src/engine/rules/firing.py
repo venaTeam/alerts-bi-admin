@@ -56,6 +56,12 @@ class FiringFacts:
     events_per_24h: float | None
     """Display only; None when the span is under the API minimum."""
     pattern: str | None
+    cycles: int
+    """Episodes of this identity's rows: a cycle starts at a firing row while none is open and
+    a clear ends it. Beside R6, never an input of it."""
+    active_seconds: int
+    """The cycles' active time, whole seconds: each runs from its first to its last firing
+    row, so a cycle still open at the window's end counts to its last firing row."""
 
 
 def is_clear(row: AlertRecord) -> bool:
@@ -90,15 +96,23 @@ def firing_facts(schema: str, rows: Sequence[AlertRecord], provider: str | None)
     max_episode = 0
     current = 0
     episode_start: datetime | None = None
+    cycles = 0
+    active = timedelta()
+    episode_span = timedelta()
     for row, clear in zip(ordered, clears, strict=True):
         if clear:
+            active += episode_span
             current = 0
             episode_start = None
+            episode_span = timedelta()
             continue
-        if current == 0:
+        if episode_start is None:
             episode_start = row.timestamp
+            cycles += 1
         current += 1
+        episode_span = row.timestamp - episode_start
         max_episode = max(max_episode, current)
+    active += episode_span
     open_since = episode_start if current > 0 else None
     # When an episode is open the last ordered row is firing, so it is the last firing row.
     open_span = None if open_since is None else ordered[-1].timestamp - open_since
@@ -121,5 +135,14 @@ def firing_facts(schema: str, rows: Sequence[AlertRecord], provider: str | None)
     elif grafana and open_span is not None and open_span >= R6_STUCK_OPEN:
         pattern = "stuck"
     return FiringFacts(
-        clear_count, max_cycles, max_episode, open_since, open_span, span, events_per_24h, pattern
+        clear_count,
+        max_cycles,
+        max_episode,
+        open_since,
+        open_span,
+        span,
+        events_per_24h,
+        pattern,
+        cycles,
+        int(active.total_seconds()),
     )

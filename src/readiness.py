@@ -67,14 +67,35 @@ REQUIRED_COLUMNS: dict[str, str] = {
         "state, note, decided_at, decided_by"
     ),
     "weekly_review_log": "log_id, invoked_at, team_id, window_end, outcome, run_id, detail",
+    "teams": (
+        "team_id, display_name, name_key, weekly_enabled, v1_rule_effort_days, panels, version, "
+        "created_at, updated_at, updated_by"
+    ),
+    "team_operators": "team_id, schema, position, operator",
+    "team_folders": "team_id, position, folder_uid, url",
+    "team_changes": "id, team_id, changed_by, changed_at, before, after",
+    "run_icecream_alerts": (
+        "run_id, alert_id, alert_schema, application, key_field, component, node_name, message, "
+        "severity, rule_uid, rule_url, problem_mask, checked, cycles, events, active_seconds, "
+        "first_seen, last_seen"
+    ),
+    "web_sessions": (
+        "id_hash, login, user_id, org_role, teams, created_at, last_used_at, last_verified_at"
+    ),
+    "rule_migrations": (
+        "id, original_uid, original_title, created_uid, created_title, folder_uid, "
+        "deleted_original, created_via, migrated_by, migrated_at, team_id, source, source_id"
+    ),
+    "rule_migration_seed_scans": "folder_uid, seeded_at, pairs_found",
+    "rule_changes": (
+        "id, rule_uid, rule_title, folder_uid, team_id, action, fields, reopened_original_uid, "
+        "changed_by, changed_at"
+    ),
 }
 
 
 def check_schema(db: Database) -> None:
     """Refuse readiness when an operator query needs unavailable tables or columns."""
-    for table, columns in REQUIRED_COLUMNS.items():
-        names = ", ".join(f"[{column.strip()}]" for column in columns.split(","))
-        db.query(f"SELECT TOP 0 {names} FROM [{table}]")
     for version in (
         "009_run_deletion",
         "011_run_job_keys",
@@ -89,6 +110,11 @@ def check_schema(db: Database) -> None:
         "020_portal_review_operators",
         "021_parallel_run_slots",
         "022_long_key_fields",
+        "023_teams",
+        "024_icecream_alerts",
+        "025_web_sessions",
+        "026_rule_migrations",
+        "027_rule_changes",
     ):
         if (
             db.query_one(
@@ -98,3 +124,7 @@ def check_schema(db: Database) -> None:
             is None
         ):
             raise ValueError(f"The operator schema needs migration {version}.")
+    # After the versions, so a database missing a migration is told which one, not which table.
+    for table, columns in REQUIRED_COLUMNS.items():
+        names = ", ".join(f"[{column.strip()}]" for column in columns.split(","))
+        db.query(f"SELECT TOP 0 {names} FROM [{table}]")

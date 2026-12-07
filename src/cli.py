@@ -28,10 +28,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     serve.add_argument("--port", type=int, help="ADMIN_PORT, else 8200")
     serve.add_argument("--database", help="ADMIN_DATABASE, else SQL_DATABASE")
-    serve.add_argument("--registry", help="team registry path; default config/teams.json")
+    serve.add_argument("--registry", help="registry file instead of the teams in SQL")
     worker = subparsers.add_parser("run-worker", help="execute durable manual run submissions")
     worker.add_argument("--database", help="ADMIN_DATABASE, else SQL_DATABASE")
-    worker.add_argument("--registry", help="ADMIN_REGISTRY_PATH, else the packaged registry")
+    worker.add_argument("--registry", help="ADMIN_REGISTRY_PATH, else the teams in SQL")
     worker.add_argument(
         "--once",
         action="store_true",
@@ -93,7 +93,17 @@ def build_parser() -> argparse.ArgumentParser:
     check = registry_subparsers.add_parser(
         "check", help="validate the registry before deploying an edit"
     )
-    check.add_argument("--registry", help="registry path; default config/teams.json")
+    check.add_argument("--registry", help="registry file instead of the teams in SQL")
+    check.add_argument("--database", help="target database; default SQL_DATABASE")
+
+    teams = subparsers.add_parser("teams", help="team tools")
+    teams_subparsers = teams.add_subparsers(dest="teams_command", required=True)
+    teams_import = teams_subparsers.add_parser(
+        "import", help="copy the registry file into SQL; refused once any team is there"
+    )
+    # Required: a default would copy the packaged mock teams, and the import runs only once.
+    teams_import.add_argument("--registry", required=True, help="registry file to copy into SQL")
+    teams_import.add_argument("--database", help="target database; default SQL_DATABASE")
 
     add_commands(subparsers)
     return parser
@@ -216,21 +226,44 @@ def _command_decisions(args: argparse.Namespace, config: AdminConfig) -> int:
 def _command_registry(args: argparse.Namespace, config: AdminConfig) -> int:
     from alerts_bi_operations.registry import RegistryError, load_registry
 
+    from .engine.db.teams import load_registry_from_db
+
     try:
         registry_path = args.registry or read_str("ADMIN_REGISTRY_PATH") or None
-        loaded = load_registry(registry_path) if registry_path else load_registry()
+        if registry_path:
+            loaded = load_registry(registry_path)
+        else:
+            with connect(config.sql, _target_database(args, config)) as db:
+                loaded = load_registry_from_db(db)
     except RegistryError as exc:
         sys.stderr.write(f"registry is invalid: {exc}\n")
         for detail in exc.details:
             sys.stderr.write(f"  {detail}\n")
         return 1
-    sys.stdout.write(
-        f"registry {loaded.registry_version} is valid: {len(loaded.teams)} teams, "
-        f"sha256 {loaded.file_sha256[:16]}\n"
-    )
+    sys.stdout.write(f"registry {loaded.registry_version} is valid: {len(loaded.teams)} teams\n")
     for team in loaded.teams:
         enrolled = "weekly" if team.weekly_review else "manual"
-        sys.stdout.write(f"  {team.team_id:<28} {enrolled}\n")
+        sys.stdout.write(
+            f"  {team.team_id:<28} {enrolled:<6} version {loaded.version_of(team.team_id)}, "
+            f"sha256 {loaded.entry_sha256(team.team_id)[:16]}\n"
+        )
+    return 0
+
+
+def _command_teams(args: argparse.Namespace, config: AdminConfig) -> int:
+    from alerts_bi_operations.registry import RegistryError, load_registry
+
+    from .engine.db.teams import TeamsImportRefused, import_registry
+
+    try:
+        loaded = load_registry(args.registry)
+        with connect(config.sql, _target_database(args, config)) as db:
+            # No operator names are recorded; the trail says only that the file was imported.
+            count = import_registry(db, loaded, actor="import")
+    except (RegistryError, TeamsImportRefused) as exc:
+        sys.stderr.write(f"not imported: {exc}\n")
+        return 1
+    sys.stdout.write(f"imported {count} teams\n")
     return 0
 
 
@@ -255,7 +288,7 @@ def _command_admin(args: argparse.Namespace, config: AdminConfig) -> int:
         port=settings.port,
         database=settings.database,
         sql=f"{config.sql.host}:{config.sql.port}",
-        registry=settings.registry_path or "packaged",
+        registry=settings.registry_path or "sql",
     )
     uvicorn.run(
         build_admin(settings),
@@ -326,6 +359,7 @@ def main(argv: list[str] | None = None) -> int:
         "decide": _command_decide,
         "decisions": _command_decisions,
         "registry": _command_registry,
+        "teams": _command_teams,
     }
     return handlers[args.command](args, config)
 

@@ -33,18 +33,19 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from alerts_bi_operations.registry import TeamEntry, load_registry
+from alerts_bi_operations.registry import TeamEntry
 from alerts_bi_operations.review.publication import SCHEDULED_PUBLISHER, publish_run
 from alerts_bi_shared.db.connection import Database, connect
 from alerts_bi_shared.logging_setup import bind_log_context, log, log_context, redact_error
 
 from ..config import AppConfig
 from ..db.repositories import persist_run
+from ..db.teams import load_team_registry
 from ..es.client import EsClient
 from ..llm.client import LlmClient
 from ..run.orchestrator import compute_run_id, execute_run
 from ..run.outputs import render_run_report
-from .plan import WEEK, plan_weeks
+from .plan import WEEK, first_week_end, plan_weeks
 
 __all__ = [
     "BACKFILL_WAIT",
@@ -98,9 +99,11 @@ class Outcome:
         return self.outcome in NEEDS_ATTENTION
 
 
-def enrolled_teams(registry_path: str | None, only: Sequence[str] = ()) -> list[TeamEntry]:
+def enrolled_teams(
+    db: Database, registry_path: str | None, only: Sequence[str] = ()
+) -> list[TeamEntry]:
     """Teams enrolled for the weekly review, optionally narrowed to named ones."""
-    loaded = load_registry(registry_path) if registry_path else load_registry()
+    loaded = load_team_registry(db, registry_path)
     teams = [team for team in loaded.teams if team.weekly_review]
     if only:
         known = {team.team_id for team in teams}
@@ -330,7 +333,11 @@ def _run_team(
     out_root: Path | None,
     dry_run: bool,
 ) -> list[Outcome]:
-    plan = plan_weeks(_latest_published_end(db, team.team_id), now)
+    plan = plan_weeks(
+        _latest_published_end(db, team.team_id),
+        now,
+        first_week_end=first_week_end(team.created_at),
+    )
     if plan.blocked:
         return [Outcome(team.team_id, None, "blocked", detail=plan.blocked)]
 
@@ -350,7 +357,7 @@ def _run_team(
     allow_gap = bool(plan.expired)
     publishing = True
     held_week: datetime | None = None
-    loaded = load_registry(registry_path) if registry_path else load_registry()
+    loaded = load_team_registry(db, registry_path)
     for end in plan.due:
         # Each week starts clean: a previous week's failure leaves its run and stage bound.
         bind_log_context(run_id=None, stage=None)
@@ -359,7 +366,7 @@ def _run_team(
                 team_id=team.team_id,
                 run_at=end,
                 window_start=end - WEEK,
-                registry_sha256=loaded.file_sha256,
+                registry_sha256=loaded.entry_sha256(team.team_id),
                 model_version=llm_client.model_version if llm_client else None,
             )
             # Only an exact, complete, healthy result is reusable. Unhealthy weeks
@@ -448,7 +455,8 @@ def run_weekly(
     es_client: EsClient | None = None,
 ) -> list[Outcome]:
     """Run and publish every due week of every enrolled team."""
-    enrolled = enrolled_teams(registry_path, teams)
+    with connect(config.sql, database) as db:
+        enrolled = enrolled_teams(db, registry_path, teams)
     client = es_client or EsClient(config.es)
     # The invocation's clock is the scheduler's notion of now, so a held week's age is
     # measured on the same clock the weeks are planned on (and --as-of stays consistent).
@@ -555,10 +563,18 @@ def _log_outcome(outcome: Outcome) -> None:
     )
 
 
-def next_due(latest_published_end: datetime | None, now: datetime) -> datetime:
+def next_due(
+    latest_published_end: datetime | None,
+    now: datetime,
+    *,
+    created_at: datetime | None = None,
+) -> datetime:
     """The end of the next week the schedule will publish for a team."""
-    plan = plan_weeks(latest_published_end, now)
+    first = first_week_end(created_at)
+    plan = plan_weeks(latest_published_end, now, first_week_end=first)
     if plan.due:
         return plan.due[0]
+    if latest_published_end is None and first is not None:
+        return first  # nothing is due until the week it was created in ends
     base = latest_published_end or now
     return (base.replace(tzinfo=UTC) if base.tzinfo is None else base) + WEEK

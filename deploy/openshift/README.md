@@ -45,7 +45,7 @@ Portal (alerts-bi-portal) --> the same SQL_DATABASE, published portal_* views on
 | `alerts-bi-weekly` | CronJob | `admin.yaml` | The only weekly scheduler; created suspended |
 | `alerts-bi-config` | ConfigMap | you, from `config.env` | Non-secret settings, also read by the portal |
 | `alerts-bi-secrets` | Secret | you, from `secrets.env` | SQL, Elasticsearch and model credentials |
-| `alerts-bi-registry` | ConfigMap | you, from `teams.json` | The team registry, mounted at `/etc/alerts-bi/teams.json` |
+| `alerts-bi-registry` | ConfigMap | you, from `teams.json` | The team registry file, mounted at `/etc/alerts-bi/teams.json` by `admin-job.yaml` only, for `teams import`. The console, worker and weekly job read teams from SQL ([6.7](#67-teams-in-sql)) |
 | `alerts-bi-admin-secrets` | Secret | you, generated | `ADMIN_SECRET`, which signs the console's forms |
 | `alerts-bi-ca-bundle` | ConfigMap | you, only for a private CA | `ca-bundle.crt`, mounted at `/etc/alerts-bi-ca` |
 | `alerts-bi-pull` | Secret | you, only if the registry needs credentials | Image pull credentials |
@@ -119,7 +119,9 @@ admin_job() {  # usage: admin_job <job-name> <alerts-bi-admin arguments...>
 }
 ```
 
-`admin_job` needs `alerts-bi-config`, `alerts-bi-secrets` and `alerts-bi-registry` to exist.
+`admin_job` needs `alerts-bi-config`, `alerts-bi-secrets` and `alerts-bi-registry` to exist. Its
+commands read teams from SQL, as the pod does; only a command given
+`--registry /etc/alerts-bi/teams.json` reads the mounted file.
 
 ## 3. Values you supply
 
@@ -249,7 +251,7 @@ oc create secret generic alerts-bi-admin-secrets -n "$NS" --from-literal=ADMIN_S
 
 ```bash
 oc create configmap alerts-bi-registry -n "$NS" --from-file=teams.json="$VALUES_DIR/teams.json" --dry-run=client -o yaml | oc apply -n "$NS" -f -
-admin_job alerts-bi-registry-check registry check
+admin_job alerts-bi-registry-check registry check --registry /etc/alerts-bi/teams.json
 ```
 
 Expect `registry <version> is valid: <n> teams` followed by one line per team, and
@@ -292,8 +294,59 @@ oc rollout status deployment/alerts-bi-admin -n "$NS" --timeout=60m
 ```
 
 Expect the dry run to list five objects ending in `(server dry run)`, the apply to list them as
-`created`, and `deployment "alerts-bi-admin" successfully rolled out`. Then continue with
-section 8 (verify) and section 9 (enable the weekly scheduler).
+`created`, and `deployment "alerts-bi-admin" successfully rolled out`. Then import the teams
+(6.7) and continue with section 8 (verify) and section 9 (enable the weekly scheduler).
+
+### 6.7 Teams in SQL
+
+The console, the run worker and the weekly job read the teams from SQL (the `teams` and
+`team_operators` tables of migration 023), never from `teams.json`. Each run records its own
+team's version and a hash of that team's entry alone, so changing one team changes no other
+team's run identity. The file is read once, by `teams import`, which copies every team into
+SQL. Until the import, the console lists no teams and every run fails with `is not in the
+registry`.
+
+**Import.** After the deployment has rolled out (the init container has applied 023):
+
+```bash
+admin_job alerts-bi-teams-import teams import --registry /etc/alerts-bi/teams.json
+```
+
+Expect `imported <n> teams` and `succeeded=1`. The import writes all teams or none. It is
+refused, and writes nothing, when the tables already hold a team (it runs once; never empty
+the tables to repeat it), when two display names differ only in case or surrounding spaces,
+or when a team would read back different from its file entry (the message names the team and
+the fields: write weekly review off by leaving `weekly_review` out, and whole effort days
+without `.0`). Fix `teams.json`, re-create `alerts-bi-registry` (6.3) and run it again under a
+new job name.
+
+**Check.** The same command prints the file's teams (in a Job) and SQL's teams (in the pod):
+
+```bash
+admin_job alerts-bi-registry-check registry check --registry /etc/alerts-bi/teams.json
+oc exec -n "$NS" deploy/alerts-bi-admin -c admin -- alerts-bi-admin registry check
+```
+
+Expect the pod's first line to be `registry db is valid: <n> teams` with the same `<n>` as the
+Job's line for the file. Each team line ends `version <v>, sha256 <hash>`: every team's hash must be
+the same in both outputs (the file shows its `registry_version`, SQL shows `version 1`). A
+different hash or a missing team means the import did not hold that team as the file did:
+stop and report it before any run.
+
+**Go back.** The team tables are additive: no earlier table changes, and a rollback leaves them
+in place (never drop them). Going back means running an image that reads the file again: the
+previous release, deployed with its own `admin.yaml`, which mounts `alerts-bi-registry` and
+passes `--registry`. That image must know migration 023; one that does not is a database
+restore (section 12). Before going back:
+
+- Drain the worker (7.2). A job queued under SQL holds that team's hash, and an image reading
+  the file refuses it with `Registry changed since submission`; the same holds the other way
+  for jobs queued before the import.
+- Write every team change made in SQL since the import back into `teams.json` (compare the
+  pod's `registry check` with the file's) and re-create `alerts-bi-registry`.
+
+Runs already stored keep their rows. A week run again under the file gets a new run ID,
+because the file's hash covers the whole file.
 
 ## 7. Upgrade an existing installation
 
@@ -509,9 +562,15 @@ and `oc logs -n "$NS" -l app=alerts-bi-admin -c migrate -f` shows progress. Do n
 If the CronJob `alerts-bi-weekly` already existed, the apply has switched it to this image and
 command, still suspended.
 
+On the first upgrade to a release that reads teams from SQL (migration 023 listed pending in
+7.3), import the teams now: [6.7](#67-teams-in-sql). Jobs queued before it are refused with
+`Registry changed since submission`, which is why 7.2 drains the worker.
+
 ### 7.7 Verify, then retire the old objects
 
-Run section 8. Then run section 9 to enable `alerts-bi-weekly`. Old weekly CronJobs under other
+Run section 8. Then run section 9 to enable `alerts-bi-weekly`. When 7.3 listed migration 024 (`024_icecream_alerts`),
+fill Icecream's past weeks once after section 8: [Fill Icecream's past weeks](#fill-icecreams-past-weeks).
+Old weekly CronJobs under other
 names stay suspended. After one scheduled cycle has succeeded, and only with the service owner's
 authorization, delete the obsolete runs-era objects (the old trigger Deployment, Service and
 Route, old weekly CronJobs and old migration Jobs). Keep the previous images, `previous/` and
@@ -543,8 +602,8 @@ oc exec -n "$NS" deploy/alerts-bi-admin -c admin -- alerts-bi-admin weekly --dry
 oc exec -n "$NS" deploy/alerts-bi-admin -c admin -- alerts-bi-admin weekly-status
 ```
 
-Expect every migration `applied` (the last one `022_long_key_fields`), the registry valid
-with the expected teams, the due weeks listed without anything being run, and each enrolled
+Expect every migration `applied` (the last one `027_rule_changes`), `registry db is valid` with the
+expected teams and the same hashes as the file (6.7), the due weeks listed without anything being run, and each enrolled
 team's latest published week.
 
 Ask an operator to check in a browser: the console opens without signing in and shows no
@@ -647,14 +706,12 @@ value. Each running job sends up to this many, so the endpoint can see up to
 Undo with the same steps and `LLM_CONCURRENCY=1`. It is not one of a run's recorded model
 settings, so changing it never makes a week already sent to the model fail.
 
-**Registry change.** Increment `registry_version` in `teams.json`. Validate it with the running
-image before installing it, then install and restart:
-
-```bash
-oc exec -i -n "$NS" deploy/alerts-bi-admin -c admin -- sh -c 'cat > /tmp/teams.json && alerts-bi-admin registry check --registry /tmp/teams.json' < "$VALUES_DIR/teams.json"
-oc create configmap alerts-bi-registry -n "$NS" --from-file=teams.json="$VALUES_DIR/teams.json" --dry-run=client -o yaml | oc apply -n "$NS" -f -
-oc rollout restart deployment/alerts-bi-admin -n "$NS"
-```
+**Registry change.** Teams live in SQL once imported (6.7); editing `teams.json` or
+`alerts-bi-registry` no longer changes a run, and `teams import` is refused once teams exist.
+This release has no team editor: a change to a team needs the service owner's decision and is
+made in SQL by the database owner (raise the team's `teams.version` and add a `team_changes`
+row). Check it with `registry check` in the pod (6.7). Keep `teams.json` in step only if you
+may go back to a file-reading image.
 
 **Rotate the form secret.** Recreate `alerts-bi-admin-secrets` (6.2, with `oc delete secret
 alerts-bi-admin-secrets -n "$NS"` first) and restart. Forms left open fail once and must be reloaded.
@@ -691,21 +748,51 @@ the cause, delete the kept Job and run `admin_job` again. Then continue with 7.6
 sets the replicas back to 1 (outside an upgrade: `oc scale deployment/alerts-bi-admin -n "$NS"
 --replicas=1` and, if you suspended it here, re-apply `admin.yaml` to restore the scheduler).
 
+### Fill Icecream's past weeks
+
+Migration 024 writes no row, and a run stored before it has none, so Icecream shows nothing for those
+weeks. Fill each completed run once from its stored findings. A run stored after 024 already has
+its rows and is skipped. Run it after section 8 (`db status` shows `024_icecream_alerts` applied). The
+console, the worker and the weekly job may keep running: each run is filled in its own short
+transaction under the lock a run stores with, so a run storing meanwhile waits for it at most a moment.
+
+```bash
+admin_job alerts-bi-icecream-backfill icecream backfill
+```
+
+Expect one `Filled <n> Icecream rows of run <id>` line for each run, then
+`filled <runs> runs with <rows> rows in <seconds> seconds` and `succeeded=1`. Repeat it as often as you
+like: a run that has rows is skipped, so a second pass prints `filled 0 runs with 0 rows`. If it fails,
+the runs before the failed one stay filled; fix the cause, delete the kept Job and run it again.
+
+- Only completed runs are filled. A withdrawn week is filled too, and stays hidden until it is published
+  again; a failed run is left alone.
+- A run with no Grafana alert gets no row, so every pass takes the storage lock for it and reads its
+  findings again; that is brief, but the run is never marked done.
+- A filled row has no cycle count and no active time (both `NULL`), because a stored finding does not
+  keep them. A run stored again later replaces its rows with ones that have both.
+- Measured on the disposable test database: 60 completed runs of 400 findings each (21,600 Grafana
+  alerts) filled in 16.2 seconds, about 0.3 seconds a run, and the second pass took 0.1 seconds. The
+  time grows with the number of runs and their findings.
+
 ## 11. Turn on SQL encryption
 
-`SQL_ENCRYPT=true` makes every SQL connection of the console, its jobs and the portal require
-TLS. The server certificate is not validated: TLS stops passive reading, not an active
+`SQL_ENCRYPT=true` makes every SQL connection of the console, its jobs, the portal and the
+Icecream backend require TLS (the backend reads it from its own ConfigMap `icecream-config`, whose
+Template is icecream-backend's `deploy/openshift/icecream.yaml`, parameter `SQL_ENCRYPT`). The server certificate is not validated: TLS stops passive reading, not an active
 interceptor. Do it as its own change, after a normal release:
 
 1. Confirm `SQL_ENCRYPT` is `true` or `false` (any other spelling stops startup) and
    `SQL_TRUST_SERVER_CERTIFICATE` is not `false`, in `alerts-bi-config` and any portal-only Secret.
 2. Confirm with the database owner that SQL Server accepts encrypted connections from the
-   cluster network. A server that does not stops the init container, console, worker, jobs and portal.
+   cluster network. A server that does not stops the init container, console, worker, jobs and
+   portal, and keeps `icecream-backend` out of its Service (`/healthz` answers 503).
 3. Set `SQL_ENCRYPT=true` in `config.env`, apply it (7.5) and restart the console and the portal.
-   The init container is the first encrypted connection.
+   The init container is the first encrypted connection. Set `SQL_ENCRYPT=true` in Icecream's
+   `values.env` too and apply it as its README's "Upgrade" does, which restarts `icecream-backend`.
 4. Verify section 8 and the portal, and run one weekly Job by hand (section 9).
 
-Rollback: set `SQL_ENCRYPT=false`, apply and restart.
+Rollback: set `SQL_ENCRYPT=false`, apply and restart (Icecream's `values.env` as well).
 
 ## 12. Rollback
 
@@ -721,6 +808,8 @@ Rollback means redeploying the previous release with its own files and image.
   restore the backup from the migration gate together with the previous image, files and
   registry. A restore loses every write since the backup; it needs the service owner's
   explicit authorization and stopped writers.
+- **A release that reads `teams.json`** (before teams moved to SQL): [6.7](#67-teams-in-sql),
+  "Go back". The team tables stay.
 - **A release with the login proxy** (7.1 found `oauth-proxy`): this release applies migration
   019, so returning to such an image also needs the database restore above. Its proxy reads
   `COOKIE_SECRET` from `alerts-bi-admin-secrets`, which 7.6 removed and 7.1 did not export.
@@ -767,11 +856,11 @@ Never downgrade, stamp, edit or reset migrations, and never delete data to make 
 | Pods rejected: `must specify limits.cpu` | The project's quota needs CPU limits. Stop and ask the project owner for a LimitRange with default CPU limits |
 | `admin_job` prints `FAILED` during a long migration | The log stream ended before the Job did. `oc get job <name> -n "$NS"` shows whether it still runs; follow it again with `oc logs -n "$NS" -f job/<name>` |
 | Weekly Job failed | `oc logs job/<name> -n "$NS"` and `weekly-status`. Held or failed weeks fail the Job on purpose; the next run retries due weeks |
-| Collector log `[error] [output:es...] HTTP status=401` or `403`, or `"status":403` with `security_exception` | The account in `alerts-bi-logs-es` is wrong or may not write the data streams `<prefix>-runs`, `<prefix>-admin` and `<prefix>-portal` (section 15; grants on `<prefix>-runs-*` and the like do not cover them): fill `logs-es.env` again from the example and repeat 15.3, which restarts the collector |
+| Collector log `[error] [output:es...] HTTP status=401` or `403`, or `"status":403` with `security_exception` | The account in `alerts-bi-logs-es` is wrong or may not write the data streams `<prefix>-runs`, `<prefix>-admin`, `<prefix>-portal` and `<prefix>-icecream` (section 15; grants on `<prefix>-runs-*` and the like do not cover them): fill `logs-es.env` again from the example and repeat 15.3, which restarts the collector |
 | Collector log `[error] [tls]` or certificate errors | Set `LOGS_ES_TLS` to match the endpoint; for a private CA add it to `alerts-bi-ca-bundle` and set `LOGS_ES_CA_FILE` (15.2), then repeat 15.2's render and 15.3, which restarts the collector |
 | Collector log repeats `[engine] failed to flush chunk ... retry in N seconds` with no `HTTP status` error | The cluster cannot reach `LOGS_ES_HOST:LOGS_ES_PORT`; records wait on the buffer volume and are sent when it can, for up to `LOGS_RETRY_LIMIT` tries (about eight hours by default) |
 | Collector log `"status":400` with `document_parsing_exception` or `mapper_parsing_exception` | Elasticsearch refuses those records' field types, usually because a data stream's index template declares a field differently from the documents in 15.6. The rest of the chunk is written; the refused records are dropped after `LOGS_RETRY_LIMIT` tries. Ask the Elasticsearch owner to align the template's mappings. `data stream timestamp field [@timestamp] is missing` means a record without `@timestamp`; the applications and 15.4's check always send one, so it came from another sender |
-| An application logs `log.forward_failed` | It cannot reach `alerts-bi-logs:9880`: check `oc get pods -l app=alerts-bi-logs -n "$NS"`, and that the sending pod is admitted by `oc get networkpolicy/alerts-bi-logs -n "$NS" -o yaml`: only pods whose `app` label is `alerts-bi-admin`, `alerts-bi-weekly`, `alerts-bi-admin-job` or `alerts-bi-portal` may reach 9880 (section 15.3). Fix a missing label on the sender rather than adding a broader policy. The records it names are only in `oc logs` |
+| An application logs `log.forward_failed` | It cannot reach `alerts-bi-logs:9880`: check `oc get pods -l app=alerts-bi-logs -n "$NS"`, and that the sending pod is admitted by `oc get networkpolicy/alerts-bi-logs -n "$NS" -o yaml`: only pods whose `app` label is `alerts-bi-admin`, `alerts-bi-weekly`, `alerts-bi-admin-job`, `alerts-bi-portal` or `icecream-backend` may reach 9880 (section 15.3). Fix a missing label on the sender rather than adding a broader policy. The records it names are only in `oc logs` |
 | A run or job failed, or a page showed an error | Every log line ends with `[team=… run=<16 characters> job=<8 characters>]`. Take the run id as the console shows it and `oc logs -n "$NS" deploy/alerts-bi-admin -c run-worker \| grep <run id>`; the `ERROR` line names the stage that broke, and the indented lines under it the error and where it began. For a page error, grep the admin container for `ERROR` near that time; its `req=` matches the request |
 
 ## 14. Rules that always apply
@@ -794,17 +883,18 @@ Never downgrade, stamp, edit or reset migrations, and never delete data to make 
 
 Design "Log shipping to Elasticsearch". One Fluent Bit pod, `alerts-bi-logs`, receives every
 log record of the console, run worker, weekly CronJob, admin Jobs and the portal, and writes
-them to an Elasticsearch you name, into three data streams:
+them to an Elasticsearch you name, into four data streams:
 
 | Data stream | Holds |
 |---|---|
 | `<prefix>-runs` | Everything a run does: the worker and weekly job, analysis, model groups with their alerts, persistence, weekly outcomes |
 | `<prefix>-admin` | The console (requests, submissions, publications, withdrawals, deletions, decisions, refusals), migrations and other commands |
 | `<prefix>-portal` | The portal |
+| `<prefix>-icecream` | The Icecream backend (pods labelled `app` = `icecream-backend`, deployed into this project by icecream-backend's `deploy/openshift/README.md`; the NetworkPolicy in 15.3 admits them) |
 
 `<prefix>` is `LOGS_INDEX_PREFIX` (default `alerts-bi`). The collector writes each record to
 its stream's name, with `create` operations, and every record carries the `@timestamp` a data
-stream requires. The Elasticsearch owner defines the three data streams before the collector
+stream requires. The Elasticsearch owner defines the four data streams before the collector
 first writes: an index template that sets `data_stream` and whose `index_patterns` is exactly
 each name (`<prefix>-runs`, not a wildcard such as `<prefix>-runs*`, which would also match the
 daily names and, after a rollback to them (15.8), make one data stream per day), with the
@@ -822,15 +912,16 @@ with 15.8.
 ```text
 admin pod (admin, run-worker) ─┐
 alerts-bi-weekly / admin Jobs ─┼─ POST JSON ──> Service alerts-bi-logs:9880 ──> alerts-bi-logs ──> Elasticsearch
-alerts-bi-portal ──────────────┘   /runs /admin /portal                    buffer volume       (LOGS_ES_HOST)
+alerts-bi-portal ──────────────┤   /runs /admin /portal /icecream          buffer volume       (LOGS_ES_HOST)
+icecream-backend ──────────────┘
 ```
 
 You need, from the Elasticsearch owner: its host name and port, whether it is HTTPS, the CA
-that signed its certificate when that CA is private, confirmation that the three data streams'
+that signed its certificate when that CA is private, confirmation that the four data streams'
 index templates exist, and an account allowed to write to the data streams `<prefix>-runs`,
-`<prefix>-admin` and `<prefix>-portal` (`create_doc` and `auto_configure` on those names;
-`auto_configure` lets the first write create a data stream from its template and add new fields
-to its mapping). The cluster must reach that host and port.
+`<prefix>-admin`, `<prefix>-portal` and `<prefix>-icecream` (`create_doc` and `auto_configure`
+on those names; `auto_configure` lets the first write create a data stream from its template and
+add new fields to its mapping). The cluster must reach that host and port.
 
 ### 15.1 Image
 
@@ -886,8 +977,8 @@ Expect `deployment "alerts-bi-logs" successfully rolled out`, and no `[error]` o
 lines from the last command. The restart is what makes a changed Secret, ConfigMap or CA take
 effect: Fluent Bit reads them only when it starts. The Template also creates the NetworkPolicy
 `alerts-bi-logs`, because the collector's HTTP input has no authentication. It admits only the
-pods labelled `app` = `alerts-bi-admin`, `alerts-bi-weekly`, `alerts-bi-admin-job` or
-`alerts-bi-portal` on ports 9880 and 2020, so no other pod in the namespace can write records
+pods labelled `app` = `alerts-bi-admin`, `alerts-bi-weekly`, `alerts-bi-admin-job`,
+`alerts-bi-portal` or `icecream-backend` on ports 9880 and 2020, so no other pod in the namespace can write records
 into the log data streams. To change the account later, fill
 `logs-es.env` again from the example and repeat this whole step.
 
@@ -901,9 +992,9 @@ sleep 10
 oc exec -n "$NS" deploy/alerts-bi-admin -c admin -- python -c 'import json,urllib.request as u; m=json.load(u.urlopen("http://alerts-bi-logs:2020/api/v1/metrics", timeout=5)); print({k: {f: v[f] for f in ("proc_records","errors","retries_failed")} for k, v in m["output"].items()})'
 ```
 
-Expect `201`, then three outputs (`es.0` runs, `es.1` admin, `es.2` portal) with `errors: 0` and
-`retries_failed: 0`, and `proc_records` of at least 1 for `es.1`. A growing `errors` count means
-Elasticsearch refuses the records: `oc logs deployment/alerts-bi-logs -n "$NS"` names the reason
+Expect `201`, then four outputs (`es.0` runs, `es.1` admin, `es.2` portal, `es.3` icecream) with
+`errors: 0` and `retries_failed: 0`, and `proc_records` of at least 1 for `es.1`. A growing
+`errors` count means Elasticsearch refuses the records: `oc logs deployment/alerts-bi-logs -n "$NS"` names the reason
 (section 13). The record is now in the data stream `<prefix>-admin` with `event: log.check`.
 Ask the Elasticsearch owner to confirm, in Kibana Dev Tools or with any client, that
 `GET _data_stream/<prefix>-admin` returns that data stream with a `.ds-<prefix>-admin-...`
@@ -980,10 +1071,10 @@ A collector deployed before the data streams wrote the daily indices
 its configuration changes: the Template, the Secret, `LOG_FORWARD_URL` and the applications stay
 as they are, and no application restarts.
 
-1. Have the Elasticsearch owner create the three data streams' index templates (section 15) and
+1. Have the Elasticsearch owner create the four data streams' index templates (section 15) and
    grant the account in `alerts-bi-logs-es` `create_doc` and `auto_configure` on
-   `<prefix>-runs`, `<prefix>-admin` and `<prefix>-portal`. Its old grants on `<prefix>-runs-*`
-   and the like do not cover those names. Until both are done the collector would get `403`, or
+   `<prefix>-runs`, `<prefix>-admin`, `<prefix>-portal` and `<prefix>-icecream`. Its old grants
+   on `<prefix>-runs-*` and the like do not cover those names. Until both are done the collector would get `403`, or
    create plain indices.
 2. While Elasticsearch is reachable, so little waits on the buffer volume (the collector's log
    of the last minutes shows no `failed to flush chunk`), install the new configuration from an

@@ -17,6 +17,7 @@ from src.readiness import check_schema
 
 from tests.engine.helpers.sql import (
     insert_verdict_row,
+    persist_before_024,
     sample_finding,
     sample_run,
     sample_verdict,
@@ -88,7 +89,7 @@ def test_018_upgrades_a_populated_database_and_readiness_requires_it(
     ]
     with connect(CONFIG.sql, DB) as db:
         assert migrations.current_revision(db) == PREVIOUS_HEAD
-        persist_run(db, PersistencePayload(run=run, findings=findings))
+        persist_before_024(db, PersistencePayload(run=run, findings=findings))
         insert_verdict_row(db, sample_verdict(key_field=KEY))
         publish_run(db, str(run["run_id"]), allow_gap=True)
         db.execute(
@@ -115,10 +116,15 @@ def test_018_upgrades_a_populated_database_and_readiness_requires_it(
         "020_portal_review_operators",
         "021_parallel_run_slots",
         "022_long_key_fields",
+        "023_teams",
+        "024_icecream_alerts",
+        "025_web_sessions",
+        "026_rule_migrations",
+        "027_rule_changes",
     ]
 
     with connect(CONFIG.sql, DB) as db:
-        assert migrations.current_revision(db) == "022_long_key_fields"
+        assert migrations.current_revision(db) == "027_rule_changes"
         assert _counts(db) == before
         check_schema(db)
         assert _key_columns(db, "pk_alert_findings") == ["run_id", "alert_schema", "identity_hash"]
@@ -160,7 +166,7 @@ def test_a_failed_018_rolls_back_completely_and_a_retry_applies_it(
 ) -> None:
     _reset_to_previous_head(monkeypatch)
     with connect(CONFIG.sql, DB) as db:
-        persist_run(db, PersistencePayload(run=sample_run(), findings=[sample_finding()]))
+        persist_before_024(db, PersistencePayload(run=sample_run(), findings=[sample_finding()]))
         insert_verdict_row(db, sample_verdict())
         # A conflicting column fails the second batch, after both keys were dropped.
         db.execute("ALTER TABLE llm_verdicts ADD identity_hash INT NULL")
@@ -212,7 +218,12 @@ def test_a_failed_018_rolls_back_completely_and_a_retry_applies_it(
         "020_portal_review_operators",
         "021_parallel_run_slots",
         "022_long_key_fields",
+        "023_teams",
+        "024_icecream_alerts",
+        "025_web_sessions",
+        "026_rule_migrations",
+        "027_rule_changes",
     ]
     with connect(CONFIG.sql, DB) as db:
-        assert migrations.current_revision(db) == "022_long_key_fields"
+        assert migrations.current_revision(db) == "027_rule_changes"
         assert _counts(db) == before

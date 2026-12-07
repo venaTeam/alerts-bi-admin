@@ -8,16 +8,17 @@
 #
 # One Fluent Bit pod. The admin console, run worker, weekly CronJob, one-off jobs and the portal
 # POST their log records to http://alerts-bi-logs:9880/<runs|admin|portal> once LOG_FORWARD_URL
-# is set in alerts-bi-config, and it writes them to the Elasticsearch data streams
-# <LOGS_INDEX_PREFIX>-runs, -admin and -portal, which the Elasticsearch owner defines. While
-# Elasticsearch is slow or down it keeps the records on its buffer volume; the applications
-# never wait for it.
+# is set in alerts-bi-config (the Icecream backend posts to /icecream from its own ConfigMap),
+# and it writes them to the Elasticsearch data streams
+# <LOGS_INDEX_PREFIX>-runs, -admin, -portal and -icecream, which the Elasticsearch owner
+# defines. While Elasticsearch is slow or down it keeps the records on its buffer volume; the
+# applications never wait for it.
 apiVersion: template.openshift.io/v1
 kind: Template
 metadata:
   name: alerts-bi-logs
   annotations:
-    description: Alerts BI log collector (Fluent Bit) that writes the runs, admin and portal logs to Elasticsearch.
+    description: Alerts BI log collector (Fluent Bit) that writes the runs, admin, portal and icecream logs to Elasticsearch.
 objects:
   - apiVersion: v1
     kind: ServiceAccount
@@ -105,8 +106,9 @@ objects:
 
   # The HTTP input has no authentication, so only the Alerts BI pods that send records may
   # reach the collector: the admin console and run worker, the weekly CronJob, one-off admin
-  # Jobs and the portal. Any other pod in the namespace is refused. OpenShift still lets the
-  # kubelet's readiness and liveness probes through.
+  # Jobs, the portal and the Icecream backend (label app=icecream-backend, from icecream-backend's
+  # deploy/openshift/icecream.yaml; a test there compares the label). Any other pod in the
+  # namespace is refused. OpenShift still lets the kubelet's readiness and liveness probes through.
   - apiVersion: networking.k8s.io/v1
     kind: NetworkPolicy
     metadata:
@@ -121,7 +123,7 @@ objects:
                 matchExpressions:
                   - key: app
                     operator: In
-                    values: [alerts-bi-admin, alerts-bi-weekly, alerts-bi-admin-job, alerts-bi-portal]
+                    values: [alerts-bi-admin, alerts-bi-weekly, alerts-bi-admin-job, alerts-bi-portal, icecream-backend]
           ports:
             - {protocol: TCP, port: 9880}
             - {protocol: TCP, port: 2020}
@@ -140,17 +142,17 @@ parameters:
     description: CA bundle that signed the Elasticsearch certificate. The image's public bundle by default; /etc/alerts-bi-ca/ca-bundle.crt for a private CA.
     value: /etc/ssl/certs/ca-certificates.crt
   - name: LOGS_INDEX_PREFIX
-    description: The data streams are this followed by -runs, -admin and -portal.
+    description: The data streams are this followed by -runs, -admin, -portal and -icecream.
     value: alerts-bi
   - name: LOGS_BUFFER_LIMIT
-    description: Most each of the three data streams may hold on the buffer volume while Elasticsearch is unreachable; older records are dropped beyond it.
+    description: Most each of the four data streams may hold on the buffer volume while Elasticsearch is unreachable; older records are dropped beyond it.
     value: 512M
   - name: LOGS_RETRY_LIMIT
     description: Tries per chunk before it is dropped; retries back off to 15 minutes apart, so 60 spans roughly eight hours of Elasticsearch outage.
     value: "60"
   - name: LOGS_BUFFER_VOLUME
-    description: Size of the buffer volume; at least three times LOGS_BUFFER_LIMIT.
-    value: 2Gi
+    description: Size of the buffer volume; at least four times LOGS_BUFFER_LIMIT.
+    value: 3Gi
   - name: IMAGE_PULL_SECRET
     description: Pull secret for LOGS_IMAGE. If no such Secret exists, the pod pulls without credentials.
     value: alerts-bi-pull

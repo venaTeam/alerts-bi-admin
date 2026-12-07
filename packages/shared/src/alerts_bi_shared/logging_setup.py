@@ -86,9 +86,14 @@ _CONTEXT_LABELS: Final = {
 }
 #: The Elasticsearch index family each record goes to. Run execution (the worker, the weekly
 #: schedule, and any process inside execute_run) is ``runs``; the portal is ``portal``;
-#: everything else, including console actions on a run, is ``admin``.
-STREAMS: Final = ("runs", "admin", "portal")
-_PROC_STREAMS: Final = {"worker": "runs", "weekly": "runs", "portal": "portal"}
+#: Icecream is ``icecream``; everything else, including console actions on a run, is ``admin``.
+STREAMS: Final = ("runs", "admin", "portal", "icecream")
+_PROC_STREAMS: Final = {
+    "worker": "runs",
+    "weekly": "runs",
+    "portal": "portal",
+    "icecream": "icecream",
+}
 #: Fields kept at the top of the JSON document instead of under ``data.<event>``, so they
 #: are searched the same way on every record: a model group's ``alerts``.
 _DOCUMENT_FIELDS: Final = frozenset({"alerts"})

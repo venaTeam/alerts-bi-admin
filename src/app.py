@@ -63,6 +63,7 @@ from .engine.api.service import (
     list_teams,
     schedule_lock,
 )
+from .engine.db.teams import load_registry_from_db
 from .readiness import check_schema
 from .runs import DeletionRefused, delete_run
 
@@ -241,9 +242,10 @@ def build_admin(settings: AdminSettings) -> FastAPI:
 
     def current_registry() -> LoadedRegistry:
         try:
-            return (
-                load_registry(settings.registry_path) if settings.registry_path else load_registry()
-            )
+            if settings.registry_path:
+                return load_registry(settings.registry_path)
+            with database() as db:
+                return load_registry_from_db(db)
         except RegistryError as exc:
             raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, str(exc)) from None
 
@@ -595,7 +597,7 @@ def build_admin(settings: AdminSettings) -> FastAPI:
                 operators=pages.operators_panel(
                     team_id,
                     registry.teams,
-                    registry.registry_version,
+                    registry.version_of(team_id) if registered_team else registry.registry_version,
                     registry.registry.get("effective_date"),
                     selected,
                     summary.snapshot_operators(selected.get("registry_entry_snapshot"))

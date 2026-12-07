@@ -5,17 +5,23 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import pytest
+from alerts_bi_operations.registry import DEFAULT_REGISTRY_PATH
 from fastapi.testclient import TestClient
 from src.app import build_admin
 from src.auth import csrf_token
 from src.config import AdminSettings, load_config
+
+#: No SQL in unit tests: the console reads the packaged registry file.
+REGISTRY = str(DEFAULT_REGISTRY_PATH)
 
 SECRET = "s" * 40
 
 
 @pytest.fixture
 def client() -> TestClient:
-    return TestClient(build_admin(AdminSettings(load_config(), "unused", SECRET)))
+    return TestClient(
+        build_admin(AdminSettings(load_config(), "unused", SECRET, registry_path=REGISTRY))
+    )
 
 
 @pytest.mark.parametrize(
@@ -36,7 +42,8 @@ def client() -> TestClient:
 def test_no_read_asks_for_a_login(path: str) -> None:
     # The "unused" database is unreachable, so pages that read SQL fail; none refuses a caller.
     client = TestClient(
-        build_admin(AdminSettings(load_config(), "unused", SECRET)), raise_server_exceptions=False
+        build_admin(AdminSettings(load_config(), "unused", SECRET, registry_path=REGISTRY)),
+        raise_server_exceptions=False,
     )
     response = client.get(path)
     assert response.status_code not in (401, 403)

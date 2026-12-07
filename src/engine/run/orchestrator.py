@@ -26,6 +26,7 @@ from alerts_bi_shared.window import build_run_window
 from ..config import AppConfig
 from ..db.llm_audit import SqlLlmJournal
 from ..db.repositories import PersistencePayload, find_verdicts
+from ..db.teams import load_registry_from_db
 from ..domain.normalize import AlertRecord
 from ..es.client import EsClient
 from ..llm.assess import AssessmentOutcome, assess_alerts, mark_all_unassessed
@@ -103,6 +104,16 @@ def select_llm_client(config: AppConfig, use_llm: bool) -> tuple[LlmClient | Non
         return None, "LLM assessment was disabled for this run"
     if not config.llm.enabled:
         return None, "LLM assessment is disabled by configuration (LLM_ENABLED)"
+    if config.llm.provider == "anthropic":
+        # Imported here so installs without the optional SDK (the production image) still load.
+        try:
+            from ..llm.anthropic_client import AnthropicLlmClient
+        except ImportError as exc:
+            raise ValueError(
+                "LLM_PROVIDER=anthropic needs the anthropic package, which is not installed; "
+                "install it with: poetry sync --with anthropic"
+            ) from exc
+        return AnthropicLlmClient(config.llm), None
     return OpenAiLlmClient(config.llm), None
 
 
@@ -133,8 +144,15 @@ def execute_run(
     # Everything a run does goes to the runs log index, whichever process executes it
     # (the worker, the weekly job, a CLI run or the console's synchronous run).
     bind_log_context(team_id=team_id, stage="registry", stream="runs")
-    loaded = load_registry(registry_path) if registry_path else load_registry()
+    if registry_path:
+        loaded = load_registry(registry_path)
+    elif db is not None:
+        loaded = load_registry_from_db(db)
+    else:
+        raise ValueError("A run reads its team from SQL: pass db, or registry_path for a file.")
     team = select_team(loaded, team_id)
+    registry_sha256 = loaded.entry_sha256(team.team_id)
+    registry_version = loaded.version_of(team.team_id)
 
     window = build_run_window(run_at)
     model_version = llm_client.model_version if llm_client else None
@@ -142,7 +160,7 @@ def execute_run(
         team_id=team.team_id,
         run_at=window.run_at,
         window_start=window.window_start,
-        registry_sha256=loaded.file_sha256,
+        registry_sha256=registry_sha256,
         model_version=model_version,
     )
     if expected_run_id is not None and run_id != expected_run_id:
@@ -157,10 +175,10 @@ def execute_run(
         window_start=window.window_start,
         window_end=window.window_end,
         v1_operators=len(team.v1_operators),
-        v2_operators=1 if team.v2_operator else 0,
+        v2_operators=len(team.v2_operators),
         panels=sum(len(team.panels_for(schema)) for schema in SCHEMAS),
         model=model_version or f"off ({llm_disabled_reason or 'not requested'})",
-        registry_version=loaded.registry_version,
+        registry_version=registry_version,
         resume=True if resume_analysis else None,
     )
 
@@ -288,8 +306,8 @@ def execute_run(
             "team_display_name": team.display_name,
             "window_start": _naive(window.window_start),
             "window_end": _naive(window.window_end),
-            "registry_version": loaded.registry_version,
-            "registry_sha256": loaded.file_sha256,
+            "registry_version": registry_version,
+            "registry_sha256": registry_sha256,
             "registry_entry_snapshot": snapshot_team_entry(team),
             "ruleset_version": RULESET_VERSION,
             "prompt_version": PROMPT_VERSION,
@@ -648,6 +666,10 @@ def _build_finding_row(
         "fire_pattern": identity.fire_pattern,
         "max_episode_firing_rows": identity.max_episode_firing_rows,
         "open_since": None if identity.open_since is None else _naive(identity.open_since),
+        # Not columns of alert_findings: persistence keeps only its declared columns, and the
+        # per-run alert table reads these two.
+        "cycles": identity.cycles,
+        "active_seconds": identity.active_seconds,
         # NULL with no panel; otherwise true when any row of the identity is unseen.
         "unseen": unseen,
     }

@@ -11,12 +11,12 @@ from src.engine.db import migrate as migrations
 from src.engine.db.repositories import (
     PersistencePayload,
     insert_verdict_if_absent,
-    persist_run,
 )
 from src.readiness import check_schema
 
 from tests.engine.helpers.sql import (
     insert_verdict_row,
+    persist_before_024,
     sample_finding,
     sample_run,
     sample_verdict,
@@ -90,7 +90,7 @@ def test_016_upgrades_a_populated_database_and_readiness_requires_it(
     with connect(CONFIG.sql, DB) as db:
         assert migrations.current_revision(db) == PREVIOUS_HEAD
         # Before 016 only one spelling of a key can exist, as in a real pre-upgrade store.
-        persist_run(
+        persist_before_024(
             db,
             PersistencePayload(
                 run=run,
@@ -125,10 +125,15 @@ def test_016_upgrades_a_populated_database_and_readiness_requires_it(
         "020_portal_review_operators",
         "021_parallel_run_slots",
         "022_long_key_fields",
+        "023_teams",
+        "024_icecream_alerts",
+        "025_web_sessions",
+        "026_rule_migrations",
+        "027_rule_changes",
     ]
 
     with connect(CONFIG.sql, DB) as db:
-        assert migrations.current_revision(db) == "022_long_key_fields"
+        assert migrations.current_revision(db) == "027_rule_changes"
         assert _counts(db) == before
         check_schema(db)
         stored = db.query(
@@ -163,7 +168,7 @@ def test_a_failed_016_rolls_back_completely_and_a_retry_applies_it(
 ) -> None:
     _reset_to_previous_head(monkeypatch)
     with connect(CONFIG.sql, DB) as db:
-        persist_run(db, PersistencePayload(run=sample_run(), findings=[sample_finding()]))
+        persist_before_024(db, PersistencePayload(run=sample_run(), findings=[sample_finding()]))
         insert_verdict_row(db, sample_verdict())
         # A schema-bound reference blocks the column change after the keys were dropped.
         db.execute(
@@ -212,7 +217,12 @@ def test_a_failed_016_rolls_back_completely_and_a_retry_applies_it(
         "020_portal_review_operators",
         "021_parallel_run_slots",
         "022_long_key_fields",
+        "023_teams",
+        "024_icecream_alerts",
+        "025_web_sessions",
+        "026_rule_migrations",
+        "027_rule_changes",
     ]
     with connect(CONFIG.sql, DB) as db:
-        assert migrations.current_revision(db) == "022_long_key_fields"
+        assert migrations.current_revision(db) == "027_rule_changes"
         assert _counts(db) == before

@@ -50,7 +50,8 @@ poetry run alerts-bi-admin weekly --dry-run
 poetry run alerts-bi-admin weekly
 poetry run alerts-bi-admin weekly-status
 poetry run alerts-bi-admin db status
-poetry run alerts-bi-admin registry check --registry config/teams.json
+poetry run alerts-bi-admin teams import --registry config/teams.json
+poetry run alerts-bi-admin registry check
 poetry run alerts-bi-admin report --run-id <id>
 poetry run alerts-bi-admin publications --team <team>
 poetry run alerts-bi-admin publish --run-id <id>
@@ -66,9 +67,10 @@ Monday week. Historical runs and the fixed-clock acceptance oracle remain readab
 Weekly jobs retain
 the Monday UTC windows, SQL schedule lock, health gate, catch-up and publication policy.
 Run exactly one weekly scheduler. Operator commands support `--database`, while the listener additionally
-supports `ADMIN_DATABASE`. Registry is admin-owned `config/teams.json`; mount production values
-using `ADMIN_REGISTRY_PATH` or an explicit `--registry`. The listener, registry check,
-manual runs, weekly jobs and weekly status all honor that environment variable.
+supports `ADMIN_DATABASE`. Teams are read from SQL (migration 023): import
+`config/teams.json` once with `teams import --registry <file>` (the path is required). Each run records its team's own version and a hash
+of that team's entry alone. An explicit `--registry` or `ADMIN_REGISTRY_PATH` forces a file
+instead; the listener, registry check, manual runs, weekly jobs and weekly status all honor it.
 Runs and weekly jobs write no files: the three CSV downloads render from SQL on request.
 `report` exports a stored run's CSVs to `--out` (default `out/<run id prefix>`), and
 `run --out` and `weekly --out` also export. The OpenShift templates in `deploy/openshift/`
@@ -132,6 +134,9 @@ The application uses setuptools for its `src` to `alerts_bi_admin` mapping and
 migration compatibility bridge; Poetry's root editable installer cannot preserve that
 mapping. `poetry build` uses the declared setuptools backend. Docker builds and installs
 the app and both library wheels for a non-editable production environment.
+The Anthropic SDK (`LLM_PROVIDER=anthropic`, local runs) lives in the `anthropic` dependency
+group: a plain `poetry sync` installs it, the image's `--only main` does not, and selecting
+the provider without it fails with a message naming `poetry sync --with anthropic`.
 Use `poetry check --lock` to check the lockfile. Current service commands are in this
 README; the pinned `docs/upstream/` snapshot retains its historical tooling examples.
 
@@ -348,13 +353,13 @@ colour off on a terminal. Shared 0.1.9 holds the format and request logging, and
 With `LOG_FORWARD_URL` set, every record at `LOG_FORWARD_LEVEL` (default info) or above is
 also sent, as one JSON document, to the optional in-namespace Fluent Bit (`deploy/openshift/
 logging.yaml`, `fluent-bit.conf`), which writes the data streams `<prefix>-runs` (everything a
-run does), `<prefix>-admin` (the console and commands) and `<prefix>-portal`; the Elasticsearch
-owner defines them and their date-based rollover (2026-10-25). Each model
-group writes one `llm.group` record listing its alerts with their outcome, so a run, a team or
+run does), `<prefix>-admin` (the console and commands), `<prefix>-portal` and
+`<prefix>-icecream`; the Elasticsearch owner defines them and their date-based rollover
+(2026-10-25). Each model group writes one `llm.group` record listing its alerts with their outcome, so a run, a team or
 an alert (`alerts.application`, `alerts.key_field`) can be searched; those records reach the
 console only at `LOG_LEVEL=debug`. The sender never blocks: it buffers up to 16 MB, sends every
 second, drops records when the collector is unreachable and says so once a minute
-(`log.forward_failed`). Shared 0.1.10 adds it, and operations 0.2.9 pins it. Deploying the
+(`log.forward_failed`). Shared 0.1.11 has it, and operations 0.2.10 pins it. Deploying the
 collector is `deploy/openshift/README.md` section 15 (design "Log shipping to Elasticsearch").
 
 Migration `019_erase_operator_names` blanks every name already stored. It is roll-forward only:

@@ -30,7 +30,7 @@ def index_page(teams: list[TeamOut]) -> str:
         f"<tr><td><code>{escape_html(team.team_id)}</code></td>"
         f"<td>{escape_html(team.display_name)}</td>"
         f"<td>{len(team.v1_operators)}</td>"
-        f"<td>{escape_html(team.v2_operator or '—')}</td>"
+        f"<td>{escape_html(', '.join(team.v2_operators) or '—')}</td>"
         f"<td>{team.panels}</td></tr>"
         for team in teams
     )
@@ -59,7 +59,7 @@ the three CSV files; this page stays usable for the next run. A run reads
 <code>2026-08-24</code> to cover the preceding Monday-to-Monday week.</p>
 <h2>Registered teams</h2>
 <table><thead><tr><th>team_id</th><th>display name</th><th>v1 operators</th>
-<th>v2 operator</th><th>panels</th></tr></thead><tbody>{rows}</tbody></table>
+<th>v2 operators</th><th>panels</th></tr></thead><tbody>{rows}</tbody></table>
 <p class="note">Interactive API documentation: <a href="/docs">/docs</a> ·
 <a href="/redoc">/redoc</a> · <a href="/openapi.json">openapi.json</a></p>
 """

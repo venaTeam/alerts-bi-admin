@@ -43,7 +43,9 @@ def test_the_failure_is_recorded_even_when_the_job_update_fails(
     def fail_update(*_args: Any, **_kwargs: Any) -> None:
         raise ConnectionError("the SQL connection dropped")
 
-    monkeypatch.setattr(jobs, "load_registry", lambda *_: SimpleNamespace(file_sha256="r"))
+    monkeypatch.setattr(
+        jobs, "load_team_registry", lambda *_: SimpleNamespace(entry_sha256=lambda _team: "r")
+    )
     monkeypatch.setattr(jobs, "execute_request", fail_run)
     monkeypatch.setattr(jobs, "committed_result", lambda *_: False)
     monkeypatch.setattr(jobs, "finish_job", fail_update)
@@ -73,7 +75,9 @@ def test_changed_model_settings_tell_the_operator_to_delete_the_run(
         raise ReviewSettingsChanged("settings changed")
 
     finished: list[tuple[str, str | None]] = []
-    monkeypatch.setattr(jobs, "load_registry", lambda *_: SimpleNamespace(file_sha256="r"))
+    monkeypatch.setattr(
+        jobs, "load_team_registry", lambda *_: SimpleNamespace(entry_sha256=lambda _team: "r")
+    )
     monkeypatch.setattr(jobs, "execute_request", changed_settings)
     monkeypatch.setattr(jobs, "committed_result", lambda *_: False)
     monkeypatch.setattr(

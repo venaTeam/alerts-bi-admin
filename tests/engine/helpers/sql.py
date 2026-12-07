@@ -9,11 +9,15 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+import pytest
 from alerts_bi_shared.db.connection import Database
+from src.engine.db import repositories
 from src.engine.db.bulk import insert_rows
+from src.engine.db.repositories import PersistencePayload
 
 __all__ = [
     "insert_verdict_row",
+    "persist_before_024",
     "sample_daily",
     "sample_finding",
     "sample_run",
@@ -146,3 +150,11 @@ def insert_verdict_row(db: Database, verdict: dict[str, Any]) -> None:
     schemas do not have yet.
     """
     insert_rows(db, "llm_verdicts", tuple(verdict), [verdict])
+
+
+def persist_before_024(db: Database, payload: PersistencePayload) -> None:
+    """``persist_run`` on a database older than migration 024, which has no table for the
+    Icecream rows."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(repositories, "write_icecream_alerts", lambda *_args: None)
+        repositories.persist_run(db, payload)

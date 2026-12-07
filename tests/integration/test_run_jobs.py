@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -27,6 +28,7 @@ from src.engine.db.migrate import reset_test_database
 from src.engine.db.repositories import PersistencePayload, persist_run
 
 from tests.helpers.sql import sample_daily, sample_run
+from tests.helpers.teams import import_teams
 
 pytestmark = pytest.mark.integration
 CONFIG = load_config()
@@ -43,6 +45,7 @@ def settings(tmp_path_factory: pytest.TempPathFactory) -> AdminSettings:
     except Exception as exc:
         pytest.skip(f"Local SQL Server unavailable: {exc}")
     reset_test_database(CONFIG.sql, DB)
+    import_teams(CONFIG.sql, DB)
     return AdminSettings(AdminConfig(CONFIG.sql), DB, "j" * 40)
 
 
@@ -484,7 +487,12 @@ def test_changed_registry_is_refused_before_execution(
     registry.write_bytes(Path("config/teams.json").read_bytes())
     api = ApiSettings(CONFIG, database=DB, registry_path=str(registry))
     row = jobs.submit_job(api, RunRequest.model_validate(BODY), uuid4().hex)
-    registry.write_bytes(registry.read_bytes() + b"\n")
+    # Only the team's own entry counts: an edit elsewhere in the file would not refuse it.
+    document = json.loads(registry.read_bytes())
+    next(t for t in document["teams"] if t["team_id"] == BODY["team"])["display_name"] += (
+        " (edited)"
+    )
+    registry.write_text(json.dumps(document), encoding="utf-8")
 
     def unexpected(*args: Any, **kwargs: Any) -> Any:
         pytest.fail("Changed inputs must be refused before running the engine")

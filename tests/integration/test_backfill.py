@@ -4,6 +4,7 @@ runs, queue order, removal, published weeks and the console flow (docs/backfill.
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -32,6 +33,7 @@ from src.engine.weekly.plan import latest_week_end
 from src.runs import delete_run
 
 from tests.helpers.sql import sample_run
+from tests.helpers.teams import import_teams
 
 pytestmark = pytest.mark.integration
 CONFIG = load_config()
@@ -58,6 +60,7 @@ def settings(tmp_path_factory: pytest.TempPathFactory) -> AdminSettings:
     except Exception as exc:
         pytest.skip(f"Local SQL Server unavailable: {exc}")
     reset_test_database(CONFIG.sql, DB)
+    import_teams(CONFIG.sql, DB)
     return AdminSettings(AdminConfig(CONFIG.sql), DB, "b" * 40)
 
 
@@ -803,8 +806,10 @@ def test_retry_still_queues_after_an_earlier_attempts_run_is_deleted(
             ),
         )
     assert jobs.work_once(api)
-    # A registry change gives the second attempt a different run identity.
-    registry.write_bytes(registry.read_bytes() + b"\n")
+    # A change to the team's entry gives the second attempt a different run identity.
+    document = json.loads(registry.read_bytes())
+    next(t for t in document["teams"] if t["team_id"] == TEAM)["display_name"] += " (edited)"
+    registry.write_text(json.dumps(document), encoding="utf-8")
     backfill.retry_backfill(api, row["backfill_id"], now=NOW)
     assert jobs.work_once(api)
     attempts = queued_weeks(api, row["backfill_id"])

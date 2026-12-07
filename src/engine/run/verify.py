@@ -20,6 +20,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from alerts_bi_operations.registry import DEFAULT_REGISTRY_PATH
 from alerts_bi_shared.db.connection import connect
 from alerts_bi_shared.logging_setup import bind_log_context
 from alerts_bi_shared.timefmt import iso_instant
@@ -462,6 +463,8 @@ def verify_acceptance(
                 # No db: acceptance always classifies fresh, so a verdict stored by an
                 # earlier verification run cannot mask a regression in the assessment path.
                 db=None,
+                # The manifest describes the packaged mock registry's acceptance teams.
+                registry_path=str(DEFAULT_REGISTRY_PATH),
             )
             persist_run(db, payload)
 

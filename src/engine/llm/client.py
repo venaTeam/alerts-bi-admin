@@ -11,9 +11,9 @@ validation happen in the pipeline so the real adapter and fake use identical sta
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
-__all__ = ["Completion", "LlmClient", "LlmTransportError"]
+__all__ = ["ClosableLlmClient", "Completion", "LlmClient", "LlmTransportError"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,3 +53,10 @@ class LlmClient(Protocol):
     ) -> str | Completion:
         """Return the raw response text, or raise :class:`LlmTransportError`."""
         ...
+
+
+@runtime_checkable
+class ClosableLlmClient(LlmClient, Protocol):
+    """An :class:`LlmClient` that owns a connection pool to release (the fake owns none)."""
+
+    def close(self) -> None: ...

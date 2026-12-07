@@ -15,7 +15,7 @@ def test_default_prompt_and_revision_graph_work_outside_the_checkout(
     assert build_prompt().system_prompt_hash == (
         "f9754a11f4e9e0ba438c1f2d9062fa9511d57dc67789346ff01fc4e18489b794"
     )
-    assert heads() == ["022_long_key_fields"]
+    assert heads() == ["027_rule_changes"]
 
 
 @pytest.mark.parametrize(
@@ -24,6 +24,7 @@ def test_default_prompt_and_revision_graph_work_outside_the_checkout(
         ["run", "--team", "checkout-api", "--fake-llm"],
         ["db", "status"],
         ["db", "setup"],
+        ["icecream", "backfill"],
         ["weekly", "--dry-run"],
         ["weekly-status"],
         ["report", "--run-id", "example"],
@@ -31,6 +32,7 @@ def test_default_prompt_and_revision_graph_work_outside_the_checkout(
         ["serve"],
         ["run-worker", "--once"],
         ["registry", "check"],
+        ["teams", "import", "--registry", "teams.json"],
         ["publish", "--run-id", "example"],
     ],
 )

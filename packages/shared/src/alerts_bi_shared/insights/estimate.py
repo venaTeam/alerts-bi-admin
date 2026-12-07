@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from datetime import date, timedelta
 
 from alerts_bi_shared.config.planning import DEFAULT_V1_RULE_EFFORT_DAYS, WORKING_DAYS_PER_WEEK
@@ -12,6 +13,11 @@ _LOOKBACK_WEEKS = 3
 _MIN_EARLIER_WEEKS = 2
 _MIN_RETIRED = 2
 _WEEK = timedelta(days=7)
+# The lookahead stops ".../alerting/grafana/view" reading "grafana" as a uid: the optional
+# prefix would otherwise give way and the word itself would match.
+_RULE_PATH = re.compile(
+    r"/alerting/(?!grafana/(?:view|edit)/?$)(?:grafana/)?([^/]+)/(?:view|edit)/?$"
+)
 
 
 def v1_rule_key_of(application: str, alert_rule_url: str | None) -> str:
@@ -20,6 +26,13 @@ def v1_rule_key_of(application: str, alert_rule_url: str | None) -> str:
     if url:
         return f"url:{url}"
     return f"app:{application}"
+
+
+def rule_uid_of(url: str | None) -> str | None:
+    """The Grafana rule uid in an alert rule URL (``.../alerting/grafana/<uid>/view``), or None."""
+    path = (url or "").strip().split("#")[0].split("?")[0]
+    match = _RULE_PATH.search(path)
+    return match.group(1) if match else None
 
 
 def v1_rule_key(alert: AlertRow) -> str:

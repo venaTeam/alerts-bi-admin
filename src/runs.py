@@ -125,6 +125,7 @@ def delete_run(
             "daily_metrics",
             "daily_rule_counts",
             "alert_findings",
+            "run_icecream_alerts",
             "llm_batch_attempts",
             "run_panels",
             "run_jobs",

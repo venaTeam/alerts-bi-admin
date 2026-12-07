@@ -55,7 +55,7 @@ ADMIN_REGISTRY_PATH=config/teams.json
 
 | Variable | Behavior after this change |
 | --- | --- |
-| `ADMIN_REGISTRY_PATH` | Used by the listener, `registry check`, `run`, `weekly`, `weekly-status`, and the scale probe. When unset or empty, service commands retain their packaged default registry; the scale probe retains its repository `config/teams.json`. |
+| `ADMIN_REGISTRY_PATH` | Used by the listener, `registry check`, `run`, `weekly`, `weekly-status`, and the scale probe. When unset or empty, teams come from SQL (migration 023; load them once with `teams import --registry <file>`). Setting it forces that file instead of SQL, which is meant only for the compare tool and local runs; the scale probe retains its repository `config/teams.json`. |
 | `ADMIN_OUT_DIR` | Removed 2026-10-17, with `API_OUT_DIR`. Runs and weekly jobs write no files; CSV downloads render from SQL. Remove it from existing configuration; it is ignored. |
 
 An explicit `--registry` overrides `ADMIN_REGISTRY_PATH`. File exports are explicit:
@@ -70,8 +70,8 @@ resolved relative to the process's working directory unless you supply absolute 
 2. Add the three `ES_*` variables above to the deployment environment or local
    uncommitted `.env`, using the correct source names. Supply the same values to
    separate CLI and scheduler processes that should read those sources.
-3. Set `ADMIN_REGISTRY_PATH` if a custom registry location is needed. Check existing
-   values: CLI jobs now honor it too.
+3. Leave `ADMIN_REGISTRY_PATH` unset: teams come from SQL. Setting it forces a registry file and
+   is only for the compare tool and local runs. Remove any existing value.
 4. After deploying the changed application and configuration, restart the admin
    process so it loads the settings. Check authenticated `/healthz`; healthy
    responses have `ok: true` and `checks.elasticsearch.ok: true`.

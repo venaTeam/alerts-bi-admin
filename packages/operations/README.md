@@ -17,3 +17,6 @@ operator names: publications, withdrawals and decisions no longer take or store 
 `publish_run` refuses a `published_by` other than "" or the scheduler's `weekly-schedule`.
 Version 0.2.8 pins alerts-bi-shared 0.1.9, whose console log format it uses for its own records.
 Version 0.2.9 pins alerts-bi-shared 0.1.10, which can also forward those records to Elasticsearch.
+Version 0.2.10 pins alerts-bi-shared 0.1.11, which adds the `icecream` log stream and `rule_uid_of`.
+It also builds a registry from SQL rows (`registry_from_rows`, with an `entry_sha256` and a
+`version_of` per team); `TeamEntry` takes `v2_operators`, and `v2_operator` is its first.

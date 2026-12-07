@@ -8,10 +8,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from alerts_bi_operations.registry import DEFAULT_REGISTRY_PATH
+from alerts_bi_operations.registry import DEFAULT_REGISTRY_PATH, load_registry
 from alerts_bi_shared.db.connection import connect
 from src.engine.config import load_config
 from src.engine.db.migrate import reset_test_database
+from src.engine.db.teams import import_registry
 from src.engine.es.client import EsClient
 from src.engine.llm.fake import FakeLlmClient, ScriptedResult
 from src.engine.weekly.runner import PUBLISHER, WeeklyBusy, run_weekly, schedule_lock
@@ -96,6 +97,43 @@ def test_only_enrolled_teams_are_run_and_new_teams_start_at_the_latest_week(
         "window_end": MONDAY,
     }
     assert by == {"published_by": PUBLISHER}
+
+
+def test_a_team_made_in_sql_starts_with_the_week_it_was_made_in(
+    fresh: None, registry: str, tmp_path: Path
+) -> None:
+    with connect(CONFIG.sql, DB) as db:
+        import_registry(db, load_registry(registry), actor="test")
+        # DATETIME2 holds naive UTC: Tuesday 10:00, the week before MOCK_NOW.
+        with db.transaction():
+            db.execute(
+                "UPDATE teams SET created_at = :at WHERE team_id = :t",
+                {"at": datetime(2026, 8, 25, 10, 0), "t": TEAM},
+            )
+
+    def run(now: datetime) -> list:  # type: ignore[type-arg]
+        return run_weekly(
+            CONFIG,
+            now=now,
+            database=DB,
+            out_root=tmp_path,
+            llm_client=FakeLlmClient(),
+            registry_path=None,
+        )
+
+    first = run(MOCK_NOW)
+    # The imported team (created_at NULL) is planned as before; the new one waits.
+    assert [(o.team_id, o.outcome) for o in first] == [("checkout-api", "published")]
+    assert published(TEAM) == []
+
+    # Monday 00:00 exactly: the week it was made in has ended.
+    monday = MONDAY.replace(tzinfo=UTC) + timedelta(days=7)
+    second = run(monday)
+    assert {(o.team_id, o.outcome, o.window_end) for o in second} == {
+        (TEAM, "published", monday),
+        ("checkout-api", "published", monday),
+    }
+    assert published(TEAM) == [monday.replace(tzinfo=None)]
 
 
 def test_invoking_again_does_nothing_and_missed_weeks_are_caught_up(

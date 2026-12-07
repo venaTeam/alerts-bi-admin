@@ -12,10 +12,10 @@ from alerts_bi_shared.db.connection import Database, connect
 from src.engine.config import load_config
 from src.engine.db import migrate as migrations
 from src.engine.db.ledger import MIGRATIONS_DIR
-from src.engine.db.repositories import PersistencePayload, persist_run
+from src.engine.db.repositories import PersistencePayload
 from src.readiness import check_schema
 
-from tests.engine.helpers.sql import sample_finding, sample_run
+from tests.engine.helpers.sql import persist_before_024, sample_finding, sample_run
 
 pytestmark = pytest.mark.integration
 
@@ -60,7 +60,7 @@ def test_020_adds_operator_columns_and_keeps_every_review(monkeypatch: pytest.Mo
                 team_display_name=team.title(),
                 registry_entry_snapshot="not json" if entry is None else json.dumps(entry),
             )
-            persist_run(
+            persist_before_024(
                 db, PersistencePayload(run=run, findings=[sample_finding(run_id=run["run_id"])])
             )
             publish_run(db, str(run["run_id"]), allow_gap=True)
@@ -72,10 +72,15 @@ def test_020_adds_operator_columns_and_keeps_every_review(monkeypatch: pytest.Mo
         "020_portal_review_operators",
         "021_parallel_run_slots",
         "022_long_key_fields",
+        "023_teams",
+        "024_icecream_alerts",
+        "025_web_sessions",
+        "026_rule_migrations",
+        "027_rule_changes",
     ]
 
     with connect(CONFIG.sql, DB) as db:
-        assert migrations.current_revision(db) == "022_long_key_fields"
+        assert migrations.current_revision(db) == "027_rule_changes"
         check_schema(db)
         after = _reviews(db)
         # Every earlier column keeps its value and position; the two new ones come last.

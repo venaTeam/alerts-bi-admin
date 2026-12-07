@@ -40,6 +40,7 @@ def test_operator_ui_uses_only_local_engine_adapters() -> None:
     forbidden = ("alerts_bi_runs", "alerts_bi_portal", "elasticsearch", "openai")
     adapters = {
         "engine.config",
+        "engine.db.teams",
         "engine.api.negotiation",
         "engine.api.routers.runs",
         "engine.api.schemas",

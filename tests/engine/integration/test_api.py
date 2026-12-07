@@ -29,6 +29,8 @@ from src.engine.config import ApiSettings, load_config
 from src.engine.db.migrate import reset_test_database
 from src.engine.es.client import EsClient
 
+from tests.helpers.teams import import_teams
+
 pytestmark = pytest.mark.integration
 
 CONFIG = load_config()
@@ -54,6 +56,7 @@ def settings(tmp_path_factory: pytest.TempPathFactory) -> ApiSettings:
         reset_test_database(CONFIG.sql, CONFIG.sql.test_database)
     except Exception as exc:  # pragma: no cover - environment dependent
         pytest.skip(f"SQL Server is not reachable: {exc}")
+    import_teams(CONFIG.sql, CONFIG.sql.test_database)
 
     return ApiSettings(
         CONFIG,

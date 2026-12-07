@@ -6,6 +6,13 @@ The default mix is one 20k-identity team, nine 2k teams and ninety 50-identity t
 27 weekly runs each. --heavy-teams 100 --heavy-identities 50000 tests a much larger
 upper envelope. Raw event counts are represented by exact persisted aggregates;
 use benchmark_streaming.py separately for actual million-event CPU/memory work.
+
+--icecream also fills run_icecream_alerts (migration 024) for every week, the way Icecream reads
+it: each alert has a rule of the team (identities // 20 rules, half v1 and half v2, none for one
+alert in 29), cycles and active seconds. Without it the rows are the ones persist_run writes from the
+findings, which name no rule and have no cycles, and nothing else changes. --seed-only stops once the
+data is loaded, for a reader that is not the portal (the Icecream backend's
+scripts/benchmark_reads.py).
 """
 
 from __future__ import annotations
@@ -38,6 +45,7 @@ from fastapi.testclient import TestClient
 from src.app import build_admin
 from src.config import AdminConfig, AdminSettings
 from src.engine.config import load_config
+from src.engine.db.icecream_models import build_icecream_alerts, write_icecream_alerts
 from src.engine.db.migrate import reset_test_database
 from src.engine.db.repositories import PersistencePayload, persist_run
 from tests.engine.helpers.sql import sample_daily, sample_finding, sample_run
@@ -55,6 +63,7 @@ TABLES = (
     "run_v1_rules",
     "run_application_daily",
 )
+ICECREAM_TABLE = "run_icecream_alerts"
 READS: ContextVar[list[int] | None] = ContextVar("benchmark_reads", default=None)
 
 
@@ -191,12 +200,29 @@ def payload(team: int, identities: int, events: int) -> PersistencePayload:
     )
 
 
+def icecream_rows(team: int, rid: str, findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The week's rows of run_icecream_alerts: the mapping a run uses, then a rule, cycles and
+    active seconds for each alert, which the findings do not hold. A rule has one schema, so the
+    rules of a team are its v1 ones and its v2 ones."""
+    rows = build_icecream_alerts(rid, findings)
+    half = max(1, max(2, len(rows) // 20) // 2)
+    for i, row in enumerate(rows):
+        if i % 29:
+            uid = f"bench-{team:03d}-{row['alert_schema']}-r{(i // 2) % half:04d}"
+            row["rule_uid"] = uid
+            row["rule_url"] = f"https://benchmark.invalid/alerting/grafana/{uid}/view"
+        else:
+            row["rule_uid"] = row["rule_url"] = None
+        row["cycles"] = None if i % 13 == 0 else 1 + i % 8
+        row["active_seconds"] = None if row["cycles"] is None else row["cycles"] * 600
+    return rows
+
+
 def clone(
     db: Database, source: str, target: str, days: int, columns: dict[str, list[dict[str, Any]]]
 ) -> None:
     with db.transaction():
-        for table in TABLES:
-            fields = columns[table]
+        for table, fields in columns.items():
             names = ",".join(f"[{r['name']}]" for r in fields)
             expressions = ",".join(
                 ":target"
@@ -234,6 +260,14 @@ def publish(db: Database, rid: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", action="store_true")
+    parser.add_argument(
+        "--icecream",
+        action="store_true",
+        help="Fill run_icecream_alerts for every week, as Icecream reads it (see the docstring)",
+    )
+    parser.add_argument(
+        "--seed-only", action="store_true", help="Stop once the data is loaded: no benchmark"
+    )
     parser.add_argument(
         "--resume-seed",
         action="store_true",
@@ -310,7 +344,7 @@ def main() -> None:
                     "SELECT c.name,t.name AS type FROM sys.columns c JOIN sys.types t ON t.user_type_id=c.user_type_id WHERE c.object_id=OBJECT_ID(:table) AND c.is_identity=0 AND c.is_computed=0 ORDER BY c.column_id",
                     {"table": table},
                 )
-                for table in TABLES
+                for table in ((*TABLES, ICECREAM_TABLE) if args.icecream else TABLES)
             }
             for team in range(args.teams):
                 identities = (
@@ -318,7 +352,15 @@ def main() -> None:
                 )
                 events = args.heavy_events if team < args.heavy_teams else identities * 20
                 if run_id(team, 0) not in existing:
-                    persist_run(db, payload(team, identities, events))
+                    data = payload(team, identities, events)
+                    persist_run(db, data)
+                    if args.icecream:
+                        with db.transaction():
+                            write_icecream_alerts(
+                                db,
+                                run_id(team, 0),
+                                icecream_rows(team, run_id(team, 0), data.findings),
+                            )
                 publish(db, run_id(team, 0))
                 for week in range(1, args.weeks):
                     if run_id(team, week) not in existing:
@@ -337,6 +379,9 @@ def main() -> None:
                     flush=True,
                 )
     seed_seconds = perf_counter() - seed_started
+    if args.seed_only:
+        print(json.dumps({"seed_seconds": round(seed_seconds, 1)}), flush=True)
+        return
     if args.read_committed_snapshot:
         with connect(config.sql, "master", autocommit=True) as master:
             master.execute(

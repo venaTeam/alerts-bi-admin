@@ -31,6 +31,7 @@ from src.pages import finding_key
 from src.queries import decision_history
 
 from tests.helpers.sql import sample_daily, sample_finding, sample_run
+from tests.helpers.teams import import_teams
 
 pytestmark = pytest.mark.integration
 CONFIG = load_config()
@@ -56,6 +57,7 @@ def client(tmp_path_factory: pytest.TempPathFactory) -> Iterator[TestClient]:
         )
     except Exception as exc:
         pytest.skip(f"SQL Server unavailable: {exc}")
+    import_teams(CONFIG.sql, DB)
     with connect(CONFIG.sql, DB) as db:
         persist_run(
             db,
