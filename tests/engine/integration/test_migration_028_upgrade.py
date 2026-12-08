@@ -238,21 +238,34 @@ def test_the_new_tables_have_the_planned_columns(upgraded: Database) -> None:
     }
 
 
-def test_migration_requests_has_the_planned_indexes(upgraded: Database) -> None:
-    indexes = upgraded.query(
+def _indexes(db: Database, table: str) -> dict[str, tuple[list[str], bool, bool]]:
+    """Each index of the table: its key columns in order, whether unique, whether filtered."""
+    indexes = db.query(
         "SELECT i.name AS name, c.name AS column_name, i.is_unique AS is_unique, "
         "i.has_filter AS has_filter FROM sys.indexes AS i "
         "JOIN sys.index_columns AS ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id "
         "JOIN sys.columns AS c ON c.object_id = ic.object_id AND c.column_id = ic.column_id "
-        "WHERE i.object_id = OBJECT_ID(N'migration_requests') AND i.name IS NOT NULL "
-        "ORDER BY i.name, ic.key_ordinal"
+        "WHERE i.object_id = OBJECT_ID(:table) AND i.name IS NOT NULL "
+        "ORDER BY i.name, ic.key_ordinal",
+        {"table": table},
     )
     found: dict[str, tuple[list[str], bool, bool]] = {}
     for row in indexes:
         found.setdefault(str(row["name"]), ([], bool(row["is_unique"]), bool(row["has_filter"])))[
             0
         ].append(str(row["column_name"]))
-    assert found == {
+    return found
+
+
+def test_team_links_is_indexed_by_either_side(upgraded: Database) -> None:
+    assert _indexes(upgraded, "team_links") == {
+        "pk_team_links": (["l3_team_id", "l2_team_id"], True, False),
+        "ix_team_links_l2": (["l2_team_id"], False, False),
+    }
+
+
+def test_migration_requests_has_the_planned_indexes(upgraded: Database) -> None:
+    assert _indexes(upgraded, "migration_requests") == {
         "pk_migration_requests": (["id"], True, False),
         "ux_migration_requests_open": (["rule_uid"], True, True),
         "ix_migration_requests_to": (["to_team_id", "state"], False, False),

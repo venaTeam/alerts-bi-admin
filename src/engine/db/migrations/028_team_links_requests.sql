@@ -7,7 +7,9 @@
 -- checked by Icecream when it saves, not here.
 --
 -- team_links holds one row for each pair: l3_team_id is the team that owns the rules, l2_team_id
--- the team that serves it. team_link_applications lists the applications of a link, in the order
+-- the team that serves it; ix_team_links_l2 finds a team's links by its LVL2 side, so a save that
+-- reads the links of either side seeks them rather than scanning the table, which narrows the
+-- window in which two saves at once deadlock. team_link_applications lists the applications of a link, in the order
 -- they were typed; a link with none serves every application. name_key is the trimmed,
 -- lower-cased application, written by Icecream, and is unique within an L3 team, so one
 -- application cannot go to two L2 teams of that team. It has the binary collation, so the index
@@ -75,6 +77,7 @@ CREATE TABLE migration_requests (
         CHECK (state IN (N'requested', N'approved', N'declined', N'withdrawn'))
 );
 
+CREATE INDEX ix_team_links_l2 ON team_links (l2_team_id);
 CREATE UNIQUE INDEX ux_migration_requests_open ON migration_requests (rule_uid)
     WHERE state = N'requested';
 CREATE INDEX ix_migration_requests_to ON migration_requests (to_team_id, state);
