@@ -35,7 +35,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Red
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from . import pages, queries, summary
+from . import compass, pages, queries, summary
 from .auth import csrf_token, same_site, valid_csrf
 from .config import AdminSettings
 from .engine.api.backfill import (
@@ -94,6 +94,10 @@ Show = Annotated[str, Query(pattern="^(all|attention)$")]
 DecisionState = Annotated[str, Query(pattern="^(|" + "|".join(DECISION_STATES) + ")$")]
 DecisionView = Annotated[str, Query(pattern="^(|needed|recorded)$")]
 TeamFilter = Annotated[str, Query(max_length=128)]
+CompassWeek = Annotated[str, Query(pattern=r"^(|\d{4}-\d{2}-\d{2})$")]
+CompassReason = Annotated[str, Query(pattern="^(|R(?:[1-9]|10))$")]
+CompassNames = Annotated[str, Query(pattern="^(|hide)$")]
+CompassSort = Annotated[str, Query(pattern="^(|" + "|".join(compass.SORTS) + ")$")]
 
 
 def _team_id_from_path(value: str) -> str:
@@ -312,6 +316,49 @@ def build_admin(settings: AdminSettings) -> FastAPI:
         with database() as db:
             overview = queries.team_overview(db)
         return HTMLResponse(pages.schedule_page(registry_teams(), overview, datetime.now(UTC)))
+
+    def load_compass(db: Database) -> compass.Compass:
+        return compass.build(
+            {team_id: name for team_id, name, _ in registry_teams()},
+            queries.compass_weeks(db),
+            queries.compass_migrations(db),
+            queries.compass_levels(db),
+            queries.compass_links(db),
+            queries.compass_requests(db),
+        )
+
+    @app.get("/compass", response_class=HTMLResponse)
+    def compass_overview(
+        request: Request,
+        week: CompassWeek = "",
+        reason: CompassReason = "",
+        names: CompassNames = "",
+        sort: CompassSort = "",
+    ) -> HTMLResponse:
+        """Every team's migration progress, from published weeks only."""
+        with database() as db:
+            model = load_compass(db)
+        view = compass.choose(model, week, reason, names == "hide", sort)
+        now = datetime.now(UTC).replace(tzinfo=None)
+        return HTMLResponse(compass.overview_page(model, view, now))
+
+    @app.get("/compass/teams/{team_id}", response_class=HTMLResponse)
+    def compass_team(
+        request: Request,
+        team_id: str,
+        week: CompassWeek = "",
+        reason: CompassReason = "",
+    ) -> HTMLResponse:
+        team = _team_id_from_path(team_id)
+        with database() as db:
+            model = load_compass(db)
+            if team not in model.names:
+                raise HTTPException(404, "This team is not registered.")
+            view = compass.choose(model, week, reason, False, "")
+            run_id = model.runs.get((team, model.weeks[view.week][0])) if model.weeks else None
+            applications = queries.compass_applications(db, run_id) if run_id else []
+        now = datetime.now(UTC).replace(tzinfo=None)
+        return HTMLResponse(compass.team_page(model, view, team, applications, now))
 
     @app.get("/decisions", response_class=HTMLResponse)
     def decisions(

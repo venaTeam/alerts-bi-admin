@@ -177,6 +177,7 @@ def icon(name: str) -> str:
         "teams": '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
         "schedule": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
         "decisions": '<path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/>',
+        "compass": '<circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5z"/>',
         "arrow": '<path d="M5 12h14m-6-6 6 6-6 6"/>',
         "back": '<path d="M19 12H5m6-6-6 6 6 6"/>',
         "chevron": '<path d="m9 6 6 6-6 6"/>',
@@ -199,6 +200,7 @@ NAVIGATION = (
     ("teams", "/", "Teams"),
     ("schedule", "/schedule", "Schedule"),
     ("decisions", "/decisions", "Decisions"),
+    ("compass", "/compass", "Compass"),
 )
 
 

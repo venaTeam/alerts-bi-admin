@@ -17,6 +17,12 @@ __all__ = [
     "alerts_with_findings",
     "all_decisions",
     "backfill_calendar",
+    "compass_applications",
+    "compass_levels",
+    "compass_links",
+    "compass_migrations",
+    "compass_requests",
+    "compass_weeks",
     "decision_count",
     "decision_history",
     "first_run_end",
@@ -360,3 +366,79 @@ def finding_page(db: Database, run_id: str, key: str) -> int:
         if any(finding_key(row, finding) == key for finding in findings_on(row)):
             return index // PAGE_SIZE + 1
     return 1
+
+
+# ------------------------------------------------------------------ migration compass
+#
+# Every query below is bounded by teams times weeks, or by the migration log. None reads
+# alerts: a week's numbers come from the one summary row its run saved (primary-key read).
+
+_COMPASS_SCHEMA = """
+       CAST(JSON_VALUE(s.payload, '$.schemas.{v}.distinct_alerts') AS BIGINT) AS {v}_alerts,
+       CAST(JSON_VALUE(s.payload, '$.schemas.{v}.needs_attention') AS BIGINT) AS {v}_needs,
+       CAST(JSON_VALUE(s.payload, '$.schemas.{v}.ready') AS BIGINT) AS {v}_ready,
+       JSON_QUERY(s.payload, '$.schemas.{v}.rules') AS {v}_rules,
+       JSON_QUERY(s.payload, '$.schemas.{v}.primary') AS {v}_primary,"""
+
+#: What Icecream counts as a migration (its HISTORY_MIGRATED_SQL).
+_MIGRATIONS = "N'clone', N'clone-and-delete', N'assistant', N'request'"
+
+
+def compass_weeks(db: Database, weeks: int = 12) -> list[dict[str, Any]]:
+    """One row per team and published week, for the newest ``weeks`` week starts."""
+    return db.query(
+        f"""
+        SELECT p.team_id, p.run_id, p.window_start, p.window_end, p.phase_derived,
+               {_COMPASS_SCHEMA.format(v="v1")}{_COMPASS_SCHEMA.format(v="v2")}
+               (SELECT COUNT(DISTINCT x.rule_hash) FROM run_v1_rules AS x
+                 WHERE x.run_id = p.run_id) AS v1_rules_fired
+        FROM portal_reviews AS p
+        JOIN (SELECT DISTINCT TOP (:weeks) window_start FROM portal_reviews
+              ORDER BY window_start DESC) AS w ON w.window_start = p.window_start
+        JOIN run_summaries AS s ON s.run_id = p.run_id AND s.scope_kind = 'team'
+        """,
+        {"weeks": weeks},
+    )
+
+
+def compass_migrations(db: Database) -> list[dict[str, Any]]:
+    """Rules migrated per team and UTC day. A row of the old tool has no team and takes its
+    folder's; with no such folder it stays without a team and counts for the company only."""
+    return db.query(
+        f"""
+        SELECT COALESCE(m.team_id, f.team_id) AS team_id, CAST(m.migrated_at AS DATE) AS day,
+               COUNT(*) AS migrated
+        FROM rule_migrations AS m
+        LEFT JOIN (SELECT folder_uid, MIN(team_id) AS team_id FROM team_folders
+                   GROUP BY folder_uid) AS f
+          ON m.team_id IS NULL AND f.folder_uid = m.folder_uid
+        WHERE m.original_uid IS NOT NULL AND m.created_via IN ({_MIGRATIONS})
+        GROUP BY COALESCE(m.team_id, f.team_id), CAST(m.migrated_at AS DATE)
+        """
+    )
+
+
+def compass_levels(db: Database) -> list[dict[str, Any]]:
+    return db.query("SELECT team_id, team_level FROM teams WHERE team_level IS NOT NULL")
+
+
+def compass_links(db: Database) -> list[dict[str, Any]]:
+    return db.query("SELECT l3_team_id, l2_team_id FROM team_links")
+
+
+def compass_requests(db: Database) -> list[dict[str, Any]]:
+    """Migration requests still waiting for an answer."""
+    return db.query(
+        "SELECT from_team_id, to_team_id, rule_title, requested_at FROM migration_requests "
+        "WHERE state = N'requested' ORDER BY requested_at"
+    )
+
+
+def compass_applications(db: Database, run_id: str) -> list[dict[str, Any]]:
+    """One run's saved per-application rows (application, schema, alerts, flagged alerts)."""
+    row = db.query_one(
+        "SELECT JSON_QUERY(payload, '$.by_application') AS apps FROM run_summaries "
+        "WHERE run_id = :run_id AND scope_kind = 'team'",
+        {"run_id": run_id},
+    )
+    return list(json.loads(row["apps"])) if row and row["apps"] else []

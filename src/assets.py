@@ -259,6 +259,22 @@ html,body{margin:0;min-height:100%;color-scheme:light}body{background:#f4f6f8}
  #abi-console .abi-item{flex-wrap:wrap}#abi-console .abi-item-chips{justify-content:flex-start}
 }
 @media(pointer:coarse){#abi-console input,#abi-console select,#abi-console textarea{font-size:16px}}
+/* Migration compass (decision 013) */
+#abi-console .abi-compass{display:contents;--surface:#fff;--surface-2:#f6f8fa;--ink:#15202b;--ink-2:#44515e;--muted:#66727f;
+ --line:#dae0e6;--line-strong:#bfc8d1;--v1:#1d7670;--v2:#4050c0;--good:#2b7548}
+#abi-console .abi-compass .abi-panel .abi-table{min-width:0}#abi-console .abi-compass td.keep{white-space:nowrap}
+#abi-console .abi-compass-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:16px}
+#abi-console .abi-compass-bar{width:110px;min-width:90px}#abi-console .abi-compass-bar.wide{width:38%;min-width:140px}
+#abi-console .abi-compass-list{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:8px}
+#abi-console td.num,#abi-console th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+#abi-console svg.abi-spark{width:84px;height:22px;display:block}#abi-console svg.abi-spark polyline{fill:none;stroke:var(--v2);stroke-width:1.5}
+#abi-console svg.hbar .c-v2{fill:var(--v2)}#abi-console svg.hbar .c-fix{fill:var(--abi-rule)}
+#abi-console svg.hbar .c-good{fill:var(--good)}#abi-console svg.hbar .c-plain{fill:var(--abi-line-strong)}
+#abi-console svg.hbar .mark{fill:var(--abi-ink)}
+#abi-console svg.chart .line.fix{stroke:var(--abi-rule)}#abi-console svg.chart .dot.fix{fill:var(--abi-rule)}#abi-console svg.chart .ring.fix{stroke:var(--abi-rule)}
+#abi-console svg.chart .line.meets{stroke:var(--good)}#abi-console svg.chart .dot.meets{fill:var(--good)}#abi-console svg.chart .ring.meets{stroke:var(--good)}
+#abi-console .ph-no_data{fill:var(--abi-line-strong)}#abi-console .ph-phase_0{fill:#c9cff2}#abi-console .ph-phase_1{fill:#8e99e0}
+#abi-console .ph-phase_2{fill:#4050c0}#abi-console .ph-done{fill:#232e80}
 """
 
 __all__ = ["CONSOLE_CSS"]
