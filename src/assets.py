@@ -278,12 +278,15 @@ html,body{margin:0;min-height:100%;color-scheme:light}body{background:#f4f6f8}
 #abi-console .abi-compass-grid.three{grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
 #abi-console .abi-compass-group{border-top:3px solid var(--abi-line-strong)}#abi-console .abi-compass-group.v1{border-top-color:var(--v1)}
 #abi-console .abi-compass-group.v2{border-top-color:var(--v2)}#abi-console .abi-compass-big{font-size:28px;font-weight:600;line-height:1.2;font-variant-numeric:tabular-nums}
-#abi-console .abi-compass-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px 16px;margin-top:12px;padding-top:12px;border-top:1px solid var(--abi-line)}
+#abi-console .abi-compass-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:12px 16px;margin-top:12px;padding-top:12px;border-top:1px solid var(--abi-line)}
 #abi-console .abi-compass-stats strong{display:block;font-size:18px;font-weight:600;font-variant-numeric:tabular-nums}
 #abi-console svg.abi-mini{width:100%;height:64px;display:block}#abi-console svg.abi-mini polyline{fill:none;stroke-width:2;vector-effect:non-scaling-stroke}
 #abi-console svg.abi-mini .v1{stroke:var(--v1)}#abi-console svg.abi-mini .v2{stroke:var(--v2)}
 #abi-console .abi-key{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:4px}
 #abi-console .abi-key.v1{background:var(--v1)}#abi-console .abi-key.v2{background:var(--v2)}
+#abi-console .abi-key.grafana,#abi-console svg.abi-pie .direct{background:#8e99e0;fill:#94600f}#abi-console .abi-key.direct{background:#94600f}
+#abi-console svg.abi-pie{width:140px;height:140px;flex:none}#abi-console svg.abi-pie .grafana{fill:none;stroke:#8e99e0;stroke-width:16}
+#abi-console .abi-compass-pie{display:flex;flex-wrap:wrap;gap:20px;align-items:center;margin-bottom:10px}
 """
 
 __all__ = ["CONSOLE_CSS"]

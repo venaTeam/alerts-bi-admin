@@ -355,8 +355,11 @@ def build_admin(settings: AdminSettings) -> FastAPI:
                 if model.weeks and view.rows != "teams"
                 else []
             )
+            sources = (
+                queries.compass_week_sources(db, model.weeks[view.week][0]) if model.weeks else {}
+            )
         now = datetime.now(UTC).replace(tzinfo=None)
-        return HTMLResponse(compass.overview_page(model, view, applications, now))
+        return HTMLResponse(compass.overview_page(model, view, applications, sources, now))
 
     @app.get("/compass/teams/{team_id}", response_class=HTMLResponse)
     def compass_team(
@@ -373,8 +376,11 @@ def build_admin(settings: AdminSettings) -> FastAPI:
             view = compass.choose(model, week, reason, False, "")
             run_id = model.runs.get((team, model.weeks[view.week][0])) if model.weeks else None
             applications = queries.compass_applications(db, run_id) if run_id else []
+            sources = (
+                queries.compass_week_sources(db, model.weeks[view.week][0]) if model.weeks else {}
+            )
         now = datetime.now(UTC).replace(tzinfo=None)
-        return HTMLResponse(compass.team_page(model, view, team, applications, now))
+        return HTMLResponse(compass.team_page(model, view, team, applications, sources, now))
 
     @app.get("/decisions", response_class=HTMLResponse)
     def decisions(

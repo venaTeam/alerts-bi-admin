@@ -23,6 +23,7 @@ __all__ = [
     "compass_requests",
     "compass_teams",
     "compass_week_applications",
+    "compass_week_sources",
     "compass_weeks",
     "decision_count",
     "decision_history",
@@ -479,3 +480,22 @@ def compass_week_applications(
             "team_group": group or "",
         },
     )
+
+
+def compass_week_sources(db: Database, start: datetime) -> dict[str, tuple[int, int]]:
+    """Per team for one published week: (alerts from a Grafana rule, all alerts), counted in
+    SQL over the run's saved alert list. An alert is Grafana's when its provider says so or it
+    carries an alert rule link (product owner, 2026-12-09); the rest were sent directly."""
+    rows = db.query(
+        """
+        SELECT p.team_id, COUNT(*) AS alerts,
+               SUM(CASE WHEN LOWER(LTRIM(RTRIM(l.provider))) = N'grafana'
+                          OR l.alert_rule_url <> N'' THEN 1 ELSE 0 END) AS grafana
+        FROM portal_reviews AS p
+        JOIN run_alert_list AS l ON l.run_id = p.run_id
+        WHERE p.window_start = :start
+        GROUP BY p.team_id
+        """,
+        {"start": start},
+    )
+    return {str(r["team_id"]): (int(r["grafana"]), int(r["alerts"])) for r in rows}

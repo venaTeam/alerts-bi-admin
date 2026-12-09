@@ -133,6 +133,19 @@ def test_queries_read_the_published_week_and_the_migration_log(client: TestClien
         assert queries.compass_week_applications(db, START, "data platforms", None) == []  # exact
         assert queries.compass_week_applications(db, START, "", None) == []  # teams with none
         assert queries.compass_week_applications(db, START - WEEK, None, None) == []
+        # the sample alerts all carry provider grafana; one loses it and its rule link
+        assert queries.compass_week_sources(db, START) == {TEAM: (4, 4)}
+        with db.transaction():
+            db.execute(
+                "UPDATE run_alert_list SET provider = N'api', alert_rule_url = NULL "
+                "WHERE run_id = :run AND key_field = N'clean'",
+                {"run": RUN},
+            )
+            db.execute(
+                "UPDATE run_alert_list SET provider = NULL WHERE run_id = :run AND key_field = N'new'",
+                {"run": RUN},
+            )
+        assert queries.compass_week_sources(db, START) == {TEAM: (3, 4)}  # a rule link is enough
 
 
 def test_pages_render_from_sql(client: TestClient) -> None:
@@ -146,6 +159,7 @@ def test_pages_render_from_sql(client: TestClient) -> None:
     assert "Alerts that need fixing: Generic message" in team.text
     assert "Open this week" in team.text
     assert "Progress by application" in page.text and ">checkout-api<" in page.text
+    assert "Where alerts come from" in page.text and "Grafana rules <strong>" in page.text
     assert "Progress by team" in client.get("/compass?rows=teams").text
     department = client.get("/compass?department=Data+Platforms")
     assert department.status_code == 200 and "<h1>Data Platforms</h1>" in department.text
@@ -205,6 +219,23 @@ def test_cost_at_many_teams(client: TestClient) -> None:
             """,
             {"newest": START},
         )
+    with connect(CONFIG.sql, DB) as db, db.transaction():
+        # 1,000 listed alerts for each of the 300 teams in one week: 300,000 rows to count
+        db.execute(
+            """
+            WITH n AS (SELECT TOP (1000) ROW_NUMBER() OVER (ORDER BY (SELECT 1)) AS i
+                       FROM sys.all_objects)
+            INSERT INTO run_alert_list (run_id, alert_schema, application, key_field, provider,
+                alert_rule_url, row_count, first_seen, last_seen, quality_state, core_rule_ids,
+                readiness_rule_ids, clear_count, max_clear_cycles_24h, max_episode_firing_rows,
+                attention_rank)
+            SELECT r.run_id, 'v1', CONCAT('app', i % 20), CONCAT('key', i),
+                   CASE WHEN i % 4 = 0 THEN N'api' ELSE N'grafana' END, NULL, 1,
+                   r.window_start, r.window_end, N'clean', N'', N'', 0, 0, 0, 0
+            FROM runs AS r CROSS JOIN n WHERE r.window_start = :start
+            """,
+            {"start": START - 2 * WEEK},
+        )
     began = perf_counter()
     page = client.get("/compass")
     overview = perf_counter() - began
@@ -220,5 +251,6 @@ def test_cost_at_many_teams(client: TestClient) -> None:
     )
     assert page.status_code == 200 and team.status_code == 200
     assert busy.status_code == 200 and "300 teams" in busy.text and full < 5
+    assert "225,000 alerts" in busy.text  # three in four of the 300,000 are Grafana's
     assert "load-0007" in team.text  # not in the registry file, so shown by its id
     assert overview < 5 and one < 5

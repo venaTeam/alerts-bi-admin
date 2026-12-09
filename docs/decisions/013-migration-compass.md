@@ -25,6 +25,12 @@ On 2026-12-09, after the first feedback round, they decided:
 - A "technology" is an application: the progress table lists applications, so the alerts of
   one application count together whichever LVL2 or LVL3 team they reach.
 
+- Grafana versus direct: an alert is Grafana's when its source field says so or it carries an
+  alert rule link; every other alert was sent directly to the pipeline. The product owner
+  pointed at Elasticsearch for it; the weekly run already saves both fields with each alert
+  (`run_alert_list.provider`, `alert_rule_url`), so the pie counts those rows in SQL for the
+  week on screen and matches the other numbers. No Elasticsearch read was added.
+
 The assistant chose, and this records, how it is built. These are open to the review:
 
 - It lives in the admin console at `/compass` and `/compass/teams/{team}`, because the console
@@ -35,7 +41,8 @@ The assistant chose, and this records, how it is built. These are open to the re
   summary rows hold, for the one week on screen, summed in SQL. It reads no alerts, no
   Elasticsearch and no Grafana, and changes no engine code. Measured on SQL Server with 300
   teams, 12 weeks each and 60,000 logged migrations
-  (`tests/integration/test_compass.py::test_cost_at_many_teams`, which prints the times).
+  (`tests/integration/test_compass.py::test_cost_at_many_teams`, which prints the times; the
+  same test counts 300,000 listed alerts of one week for the pie).
 - Every count is of distinct alerts that fired in the published week. A silent rule is not
   counted, and a team with no published week that week is left out of that week's totals.
 - "Meet the standard" is V2 alerts with no finding and no readiness gap. "Need fixing" is
@@ -59,8 +66,7 @@ The assistant chose, and this records, how it is built. These are open to the re
 - "Hide team names" replaces names with numbers and removes the links to team pages. The
   console has no login, so this is a presentation aid and not access control.
 
-Left out, each needing its own decision: the Grafana-versus-direct split (the run does not
-save that count), a weekly count of V1
+Left out, each needing its own decision: a weekly count of V1
 rules left, and a projected finish date (the weekly summary page already shows one).
 
 Admin owns the change. Portal views, shared and operations libraries and outputs are

@@ -48,6 +48,9 @@ APPS = [
     {"application": "ceph", "v1": 200, "v2": 0, "flagged": 100, "teams": 1, "team_id": "storage"},
 ]
 
+#: team -> (alerts from a Grafana rule, all alerts) in the week on screen
+SOURCES = {"kafka": (80, 100), "storage": (0, 210), "network": (300, 300)}
+
 
 def model() -> compass.Compass:
     weeks = [
@@ -119,7 +122,7 @@ def test_company_totals_pace_and_status() -> None:
 
 def test_overview_page_shows_the_company_and_every_team() -> None:
     c = model()
-    page = compass.overview_page(c, compass.choose(c, "", "", False, "", "teams"), [], NOW)
+    page = compass.overview_page(c, compass.choose(c, "", "", False, "", "teams"), [], SOURCES, NOW)
     assert "3 of 4 teams have a published week" in page
     assert "Old standard (V1)" in page and ">510</div>" in page
     # the graphs come first, then the numbers under their standard, then the departments
@@ -142,7 +145,7 @@ def test_reason_week_and_hidden_names() -> None:
     c = model()
     view = compass.choose(c, "2026-11-09", "R1", True, "name")
     assert view.week == 1
-    page = compass.overview_page(c, view, APPS, NOW)
+    page = compass.overview_page(c, view, APPS, SOURCES, NOW)
     assert "Alerts that need fixing: Generic message" in page
     assert "Kafka" not in page and "Team 4" in page and "/compass/teams/" not in page
     assert compass.choose(c, "2020-01-06", "", False, "").week == 4  # unknown week: the newest
@@ -166,14 +169,14 @@ def test_team_page_compares_checks_with_the_median_team() -> None:
             "llm_flagged_alerts": 0,
         },
     ]
-    page = compass.team_page(c, compass.choose(c, "", "", False, ""), "kafka", apps, NOW)
+    page = compass.team_page(c, compass.choose(c, "", "", False, ""), "kafka", apps, SOURCES, NOW)
     assert "LVL3" in page and "Consumer lag" in page and "asked by Mail" in page
     worse = page[page.index("Struggles with") : page.index("Every check")]
     assert "30% of alerts, median 0%" in RULE(worse, "R9")  # 30% of alerts against a median of 0%
     better = page[page.index("Does well") : page.index("Struggles with")]
     assert "No check is clearly different" in better  # R1 is 4% here and at the median team
     assert "90%" in page and "style=" not in page
-    empty = compass.team_page(c, compass.choose(c, "", "", False, ""), "mail", [], NOW)
+    empty = compass.team_page(c, compass.choose(c, "", "", False, ""), "mail", [], SOURCES, NOW)
     assert "No week is published for this team" in empty
 
 
@@ -185,13 +188,13 @@ def RULE(text: str, rule_id: str) -> str:
 def test_no_published_week_yet() -> None:
     c = compass.build({"kafka": "Kafka"}, [], [], [], [], [])
     assert "No week is published yet" in compass.overview_page(
-        c, compass.choose(c, "", "", False, ""), [], NOW
+        c, compass.choose(c, "", "", False, ""), [], {}, NOW
     )
 
 
 def test_departments_open_their_groups_and_teams() -> None:
     c = model()
-    page = compass.overview_page(c, compass.choose(c, "", "", False, ""), APPS, NOW)
+    page = compass.overview_page(c, compass.choose(c, "", "", False, ""), APPS, SOURCES, NOW)
     cards = page[page.index("By department") : page.index("Alerts that need fixing")]
     assert "department=Data+Platforms" in cards and "department=Infrastructure" in cards
     assert "No department set" in cards and 'department="' in cards  # Mail has none
@@ -200,7 +203,7 @@ def test_departments_open_their_groups_and_teams() -> None:
 
     view = compass.choose(c, "", "", False, "", "teams", "Infrastructure")
     assert compass.scope(c, view) == ["storage", "network"]
-    page = compass.overview_page(c, view, [], NOW)
+    page = compass.overview_page(c, view, [], SOURCES, NOW)
     assert "<h1>Infrastructure</h1>" in page and "Department, 2 teams." in page
     assert ">500</div>" in page and "Kafka" not in page  # its own teams only
     assert "By group" in page and "group=Network" in page and "No group set" in page
@@ -208,21 +211,38 @@ def test_departments_open_their_groups_and_teams() -> None:
 
     group = compass.choose(c, "", "", False, "", "teams", "Infrastructure", "Network")
     assert compass.scope(c, group) == ["network"]
-    page = compass.overview_page(c, group, [], NOW)
+    page = compass.overview_page(c, group, [], SOURCES, NOW)
     assert "<h1>Network</h1>" in page and "By group" not in page and "Object Storage" not in page
     assert compass.choose(c, "", "", False, "", "", None, "Network").group is None  # no group alone
 
 
 def test_rows_are_applications_unless_teams_are_asked_for() -> None:
     c = model()
-    page = compass.overview_page(c, compass.choose(c, "", "", False, ""), APPS, NOW)
+    page = compass.overview_page(c, compass.choose(c, "", "", False, ""), APPS, SOURCES, NOW)
     table = page[page.index("Progress by application") :]
     assert "Progress by team" not in page and "rows=teams" in page
     assert table.index(">ceph<") < table.index(">kafka<")  # most alerts first
     assert "2 teams" in table and "Object Storage</a>" in table  # one team: a link to it
     assert "V1 only" in table and "V1 and V2" in table and ">90%<" in table and ">50%<" in table
-    by_share = compass.overview_page(c, compass.choose(c, "", "", False, "share"), APPS, NOW)
+    by_share = compass.overview_page(
+        c, compass.choose(c, "", "", False, "share"), APPS, SOURCES, NOW
+    )
     table = by_share[by_share.index("Progress by application") :]
     assert table.index(">kafka<") < table.index(">ceph<")
-    hidden = compass.overview_page(c, compass.choose(c, "", "", True, ""), APPS, NOW)
+    hidden = compass.overview_page(c, compass.choose(c, "", "", True, ""), APPS, SOURCES, NOW)
     assert "Object Storage" not in hidden and "/compass/teams/" not in hidden
+
+
+def test_where_alerts_come_from() -> None:
+    c = model()
+    page = compass.overview_page(c, compass.choose(c, "", "", False, ""), APPS, SOURCES, NOW)
+    pie = page[page.index("Where alerts come from") : page.index("Where teams are")]
+    assert "Grafana rules <strong>62%</strong>" in pie and "380 alerts" in pie  # 380 of 610
+    assert "Sent directly to the pipeline <strong>38%</strong>" in pie and "230 alerts" in pie
+    view = compass.choose(c, "", "", False, "", "", "Infrastructure")
+    assert "Grafana rules <strong>59%</strong>" in compass.overview_page(
+        c, view, APPS, SOURCES, NOW
+    )
+    team = compass.team_page(c, compass.choose(c, "", "", False, ""), "kafka", [], SOURCES, NOW)
+    assert "Grafana rules <strong>80%</strong>" in team
+    assert "No alert is listed" in compass.overview_page(c, view, APPS, {}, NOW)

@@ -357,7 +357,47 @@ def _charts(
     return top, rest
 
 
-def _numbers(compass: Compass, view: View, teams: Sequence[str] | None) -> str:
+def _sources(grafana: int, alerts: int) -> str:
+    """Where the week's alerts come from: Grafana rules, or sent straight to the pipeline."""
+    if not alerts:
+        body = '<p class="abi-muted">No alert is listed for this week.</p>'
+    else:
+        share = grafana / alerts
+        rows = (
+            ("grafana", "Grafana rules", grafana),
+            ("direct", "Sent directly to the pipeline", alerts - grafana),
+        )
+        # A circle of radius 8 with a stroke 16 wide fills the disc; its dash is the slice.
+        body = (
+            '<div class="abi-compass-pie"><svg class="abi-pie" viewBox="0 0 32 32" role="img" '
+            f'aria-label="Grafana rules {round(share * 100)}%, sent directly {100 - round(share * 100)}%">'
+            '<circle class="direct" cx="16" cy="16" r="16"/>'
+            f'<circle class="grafana" cx="16" cy="16" r="8" stroke-dasharray="{share * 50.2655:.3f} 50.2655" '
+            'transform="rotate(-90 16 16)"/></svg><ul class="abi-compass-list">'
+            + "".join(
+                f'<li><span class="abi-key {css}"></span>{h(name)} <strong>{_pct(count, alerts)}</strong> '
+                f'<span class="abi-muted abi-small">{count:,} alerts</span></li>'
+                for css, name, count in rows
+            )
+            + "</ul></div>"
+        )
+    return (
+        f'<section class="abi-panel tight"><h3>Where alerts come from</h3>{body}'
+        '<p class="abi-tiny abi-muted">An alert is Grafana\'s when its source says so or it carries an alert rule link.</p></section>'
+    )
+
+
+def _source_total(
+    sources: Mapping[str, tuple[int, int]], teams: Iterable[str] | None
+) -> tuple[int, int]:
+    """(alerts from Grafana, all alerts) over the teams; every team when ``teams`` is None."""
+    chosen = sources.values() if teams is None else [sources.get(t, (0, 0)) for t in teams]
+    return sum(g for g, _ in chosen), sum(a for _, a in chosen)
+
+
+def _numbers(
+    compass: Compass, view: View, teams: Sequence[str] | None, source: tuple[int, int]
+) -> str:
     """The week's numbers, each detail under the standard it belongs to."""
     now = total(compass, view.week, teams)
     before = total(compass, view.week - 1, teams) if view.week else None
@@ -385,7 +425,7 @@ def _numbers(compass: Compass, view: View, teams: Sequence[str] | None) -> str:
         )
 
     return (
-        '<div class="abi-compass-grid">'
+        '<div class="abi-compass-grid three">'
         + group(
             "v1",
             "Old standard (V1) alerts",
@@ -418,6 +458,7 @@ def _numbers(compass: Compass, view: View, teams: Sequence[str] | None) -> str:
                 f"{pace(compass, teams, view.week):.1f} a week lately",
             ),
         )
+        + _sources(*source)
         + "</div>"
     )
 
@@ -633,7 +674,11 @@ def _application_table(
 
 
 def overview_page(
-    compass: Compass, view: View, applications: Sequence[Mapping[str, Any]], now: datetime
+    compass: Compass,
+    view: View,
+    applications: Sequence[Mapping[str, Any]],
+    sources: Mapping[str, tuple[int, int]],
+    now: datetime,
 ) -> str:
     """The company, one department or one group: the same page over the teams in it."""
     if not compass.weeks:
@@ -736,7 +781,7 @@ def overview_page(
         )
         + "</p>"
         + top_charts
-        + _numbers(compass, view, counted)
+        + _numbers(compass, view, counted, _source_total(sources, counted))
         + f'<section class="abi-panel tight"><h3>Where teams are in the migration</h3>{phase_bar}'
         + (f'<p class="abi-small abi-muted">{h(most)}</p>' if most else "")
         + "</section>"
@@ -834,6 +879,7 @@ def team_page(
     view: View,
     team: str,
     applications: Sequence[Mapping[str, Any]],
+    sources: Mapping[str, tuple[int, int]],
     now: datetime,
 ) -> str:
     if not compass.weeks:
@@ -966,7 +1012,7 @@ def team_page(
     body = (
         head
         + top_charts
-        + _numbers(compass, view, [team])
+        + _numbers(compass, view, [team], _source_total(sources, [team]))
         + rest_charts
         + '<div class="abi-compass-grid">'
         f'<section class="abi-panel tight"><h3>Does well</h3><ul class="abi-compass-list">{short("Better", False)}</ul></section>'
