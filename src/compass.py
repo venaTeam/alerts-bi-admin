@@ -878,12 +878,16 @@ def _team_table(
     )
 
 
+NODE_W, NODE_H, COLUMN, ROW = 220, 42, 290, 54
+
+
 def tree_page(compass: Compass, view: View) -> str:
-    """Every team under its department and group, as admins mapped them in Icecream."""
+    """The company as a tree of nodes: departments, their groups, and each group's teams, as
+    admins mapped them in Icecream. Drawn left to right, a parent beside the middle of its
+    children."""
     if not compass.weeks:
         return _empty()
     index = view.week
-    start = compass.weeks[index][0]
     tree: dict[str, dict[str, list[str]]] = {}
     for team in compass.names:
         department, group = compass.org.get(team, ("", ""))
@@ -892,54 +896,100 @@ def tree_page(compass: Compass, view: View) -> str:
     def unset_last(key: str) -> tuple[bool, str]:
         return key == "", key.lower()
 
-    def leaf(team: str) -> str:
-        level = compass.levels.get(team)
-        phase = compass.phases.get((team, start))
-        return (
-            f'<li><a href="{h(_href(compass, view, _team_path(team)))}">{h(compass.names[team])}</a> '
-            + (chip("LVL" + level[1:]) + " " if level else "")
-            + (
-                f'<span class="abi-muted abi-small">{h(PHASE_LABELS[phase])}</span> '
-                if phase
-                else ""
-            )
-            + chip(*STATUS[status(compass, team, index)])
-            + "</li>"
-        )
-
-    def branch(title: str, place: tuple[str, str | None], members: Sequence[str], body: str) -> str:
+    def summary(members: Sequence[str]) -> str:
         cell = total(compass, index, members)
         return (
-            f'<li><details open><summary><a href="{h(_href(compass, view, "/compass", scope=place))}">{h(title)}</a> '
-            f'<span class="abi-muted abi-small">{_count(len(members), "team")} · V2 share '
-            f"{_pct(cell['v2'], cell['v1'] + cell['v2'])}</span></summary><ul>{body}</ul></details></li>"
+            f"{_count(len(members), 'team')} · V2 share {_pct(cell['v2'], cell['v1'] + cell['v2'])}"
         )
 
-    departments = []
+    #: (depth, top, title, second line, link, css of the box, css of the status mark)
+    nodes: list[tuple[int, float, str, str, str, str, str]] = []
+    links: list[tuple[int, float, float]] = []  # (depth of the parent, parent's top, child's top)
+
+    def parent(
+        depth: int, tops: Sequence[float], title: str, note: str, href: str, css: str
+    ) -> float:
+        top = (tops[0] + tops[-1]) / 2
+        nodes.append((depth, top, title, note, href, css, ""))
+        links.extend((depth, top, child) for child in tops)
+        return top
+
+    row = 0
+    department_tops = []
     for department in sorted(tree, key=unset_last):
-        groups = tree[department]
-        body = "".join(
-            branch(
-                group or "No group set",
-                (department, group),
-                groups[group],
-                "".join(
-                    leaf(t) for t in sorted(groups[group], key=lambda t: compass.names[t].lower())
-                ),
+        group_tops = []
+        for group in sorted(tree[department], key=unset_last):
+            team_tops = []
+            for team in sorted(tree[department][group], key=lambda t: compass.names[t].lower()):
+                state = status(compass, team, index)
+                level = compass.levels.get(team)
+                note = STATUS[state][0] + (f" · LVL{level[1:]}" if level else "")
+                href = _href(compass, view, _team_path(team))
+                nodes.append((3, row * ROW, compass.names[team], note, href, "", f"st-{state}"))
+                team_tops.append(float(row * ROW))
+                row += 1
+            group_tops.append(
+                parent(
+                    2,
+                    team_tops,
+                    group or "No group set",
+                    summary(tree[department][group]),
+                    _href(compass, view, "/compass", scope=(department, group)),
+                    "" if group else "unset",
+                )
             )
-            for group in sorted(groups, key=unset_last)
-        )
-        members = [team for group in groups.values() for team in group]
-        departments.append(
-            branch(department or "No department set", (department, None), members, body)
+        members = [team for group in tree[department].values() for team in group]
+        department_tops.append(
+            parent(
+                1,
+                group_tops,
+                department or "No department set",
+                summary(members),
+                _href(compass, view, "/compass", scope=(department, None)),
+                "" if department else "unset",
+            )
         )
     mapped = len(compass.names) - sum(len(g) for g in tree.get("", {}).values())
+    parent(
+        0,
+        department_tops,
+        "Company",
+        summary(list(compass.names)),
+        _href(compass, view, "/compass", scope=(None, None)),
+        "root",
+    )
+
+    def clip(text: str) -> str:
+        return text if len(text) <= 28 else text[:27] + "…"
+
+    lines = "".join(
+        f'<path d="M{depth * COLUMN + NODE_W},{top + NODE_H / 2:.1f} '
+        f"C{depth * COLUMN + NODE_W + 35},{top + NODE_H / 2:.1f} "
+        f"{(depth + 1) * COLUMN - 35},{child + NODE_H / 2:.1f} "
+        f'{(depth + 1) * COLUMN},{child + NODE_H / 2:.1f}"/>'
+        for depth, top, child in links
+    )
+    boxes = "".join(
+        f'<a href="{h(href)}"><title>{h(title)}: {h(note)}</title>'
+        f'<rect class="node {css}" x="{depth * COLUMN}" y="{top:.1f}" width="{NODE_W}" height="{NODE_H}" rx="8"/>'
+        + (
+            f'<rect class="{mark}" x="{depth * COLUMN + 8}" y="{top + 9:.1f}" width="4" height="{NODE_H - 18}" rx="2"/>'
+            if mark
+            else ""
+        )
+        + f'<text class="name" x="{depth * COLUMN + (20 if mark else 12)}" y="{top + 18:.1f}">{h(clip(title))}</text>'
+        f'<text class="note" x="{depth * COLUMN + (20 if mark else 12)}" y="{top + 33:.1f}">{h(note)}</text></a>'
+        for depth, top, title, note, href, css, mark in sorted(nodes)
+    )
+    width, height = 3 * COLUMN + NODE_W + 2, (row - 1) * ROW + NODE_H + 2
     body = (
         f'<a class="abi-back" href="{h(_href(compass, view, "/compass", scope=(None, None)))}">{icon("back")}Company</a>'
         '<div class="abi-head"><div><h1>Departments, groups and teams</h1>'
         f'<p class="abi-sub">{mapped} of {_count(len(compass.names), "team")} have a department. '
-        "An admin sets a team's department and group on the team in Icecream.</p></div></div>"
-        f'<section class="abi-panel tight"><ul class="abi-compass-tree">{"".join(departments)}</ul></section>'
+        "An admin sets a team's department and group on the team in Icecream. Select a node to open it.</p></div></div>"
+        '<section class="abi-panel tight abi-compass-treewrap">'
+        f'<svg class="abi-tree" viewBox="-1 -1 {width} {height}" width="{width}" height="{height}" role="img" '
+        f'aria-label="The company, its departments, their groups and their teams">{lines}{boxes}</svg></section>'
     )
     return layout("Departments · Compass", _wrap(body), nav="compass", wide=True)
 

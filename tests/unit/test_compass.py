@@ -248,19 +248,21 @@ def test_where_alerts_come_from() -> None:
     assert "No alert is listed" in compass.overview_page(c, view, APPS, {}, NOW)
 
 
-def test_tree_lists_every_team_under_its_department_and_group() -> None:
+def test_tree_draws_every_team_under_its_department_and_group() -> None:
     c = model()
     page = compass.tree_page(c, compass.choose(c, "", "", False, ""))
     assert "3 of 4 teams have a department" in page
-    order = [
-        "Data Platforms",
-        "Streaming",
-        "Kafka</a>",
-        ">Infrastructure<",
-        ">Network<",
-        "Networking</a>",
-    ]
-    order += ["No group set", "Object Storage</a>", "No department set", "Mail</a>"]  # unset last
-    assert [page.index(text) for text in order] == sorted(page.index(text) for text in order)
+
+    def top(title: str) -> float:  # the y of the node's box
+        box = page[page.index(f"<title>{title}:") :]
+        return float(box[box.index(' y="') + 4 :].split('"')[0])
+
+    # leaves in order, unset last; a parent sits beside the middle of its children
+    assert [top(t) for t in ("Kafka", "Networking", "Object Storage", "Mail")] == [0, 54, 108, 162]
+    assert top("Streaming") == top("Data Platforms") == top("Kafka")
+    assert top("Infrastructure") == 81 and top("No department set") == 162 and top("Company") == 81
+    drawn = page[page.index('class="abi-tree"') :]
+    assert drawn.count("<path ") == 11  # one line to each of 3 departments, 4 groups and 4 teams
     assert "department=Infrastructure&amp;group=Network" in page and "/compass/teams/kafka" in page
-    assert "2 teams · V2 share 2%" in page and "style=" not in page  # Infrastructure: 10 of 510
+    assert "2 teams · V2 share 2%" in page and "Stalled" in page and "Moving · LVL3" in page
+    assert "style=" not in page

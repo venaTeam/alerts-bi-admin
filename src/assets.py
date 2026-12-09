@@ -286,8 +286,14 @@ html,body{margin:0;min-height:100%;color-scheme:light}body{background:#f4f6f8}
 #abi-console .abi-key.v1{background:var(--v1)}#abi-console .abi-key.v2{background:var(--v2)}
 #abi-console .abi-key.grafana,#abi-console svg.abi-pie .direct{background:#8e99e0;fill:#94600f}#abi-console .abi-key.direct{background:#94600f}
 #abi-console svg.abi-pie{width:140px;height:140px;flex:none}#abi-console svg.abi-pie .grafana{fill:none;stroke:#8e99e0;stroke-width:16}
-#abi-console .abi-compass-tree,#abi-console .abi-compass-tree ul{list-style:none;margin:0;padding-left:22px}
-#abi-console ul.abi-compass-tree{padding-left:0}#abi-console .abi-compass-tree li{margin:8px 0}#abi-console .abi-compass-tree summary{cursor:pointer}
+#abi-console .abi-compass-treewrap{overflow-x:auto}#abi-console svg.abi-tree{display:block;max-width:none}
+#abi-console svg.abi-tree path{fill:none;stroke:var(--abi-line-strong);stroke-width:1.5}
+#abi-console svg.abi-tree rect.node{fill:#fff;stroke:var(--abi-line-strong)}#abi-console svg.abi-tree rect.unset{stroke-dasharray:5 4}
+#abi-console svg.abi-tree rect.root{fill:#15202b}#abi-console svg.abi-tree rect.root~text{fill:#fff}
+#abi-console svg.abi-tree a:hover rect.node,#abi-console svg.abi-tree a:focus rect.node{stroke:var(--v2);stroke-width:2}
+#abi-console svg.abi-tree text.name{font-size:13px;font-weight:600;fill:var(--abi-ink)}#abi-console svg.abi-tree text.note{font-size:11px;fill:var(--abi-muted)}
+#abi-console svg.abi-tree .st-moving{fill:var(--v2)}#abi-console svg.abi-tree .st-done{fill:var(--good)}#abi-console svg.abi-tree .st-stalled{fill:#b97a12}
+#abi-console svg.abi-tree .st-not_started{fill:var(--abi-rule)}#abi-console svg.abi-tree .st-no_data,#abi-console svg.abi-tree .st-unpublished{fill:var(--abi-line-strong)}
 #abi-console .abi-compass-pie{display:flex;flex-wrap:wrap;gap:20px;align-items:center;margin-bottom:10px}
 """
 
