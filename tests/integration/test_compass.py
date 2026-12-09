@@ -75,6 +75,11 @@ def client(tmp_path_factory: pytest.TempPathFactory) -> Iterator[TestClient]:
         )
         publish_run(db, RUN)
         with db.transaction():
+            db.execute(
+                "UPDATE teams SET department = N'Data Platforms', team_group = N'Streaming' "
+                "WHERE team_id = :team",
+                {"team": TEAM},
+            )
             for uid, via, team, source, folder in (
                 ("a", "clone", TEAM, "icecream", "f1"),
                 ("b", "assistant", TEAM, "icecream", "f1"),
@@ -112,6 +117,22 @@ def test_queries_read_the_published_week_and_the_migration_log(client: TestClien
         ("checkout-api", "v1", 2),
         ("checkout-api", "v2", 2),
     }
+    row = {
+        "application": "checkout-api",
+        "v1": 2,
+        "v2": 2,
+        "flagged": 1,
+        "teams": 1,
+        "team_id": TEAM,
+    }
+    with connect(CONFIG.sql, DB) as db:
+        org = {r["team_id"]: (r["department"], r["team_group"]) for r in queries.compass_teams(db)}
+        assert org[TEAM] == ("Data Platforms", "Streaming")
+        assert queries.compass_week_applications(db, START, None, None) == [row]
+        assert queries.compass_week_applications(db, START, "Data Platforms", "Streaming") == [row]
+        assert queries.compass_week_applications(db, START, "data platforms", None) == []  # exact
+        assert queries.compass_week_applications(db, START, "", None) == []  # teams with none
+        assert queries.compass_week_applications(db, START - WEEK, None, None) == []
 
 
 def test_pages_render_from_sql(client: TestClient) -> None:
@@ -124,6 +145,15 @@ def test_pages_render_from_sql(client: TestClient) -> None:
     assert team.status_code == 200
     assert "Alerts that need fixing: Generic message" in team.text
     assert "Open this week" in team.text
+    assert "Progress by application" in page.text and ">checkout-api<" in page.text
+    assert "Progress by team" in client.get("/compass?rows=teams").text
+    department = client.get("/compass?department=Data+Platforms")
+    assert department.status_code == 200 and "<h1>Data Platforms</h1>" in department.text
+    assert "group=Streaming" in department.text and ">checkout-api<" in department.text
+    group = client.get("/compass?department=Data+Platforms&group=Streaming")
+    assert "<h1>Streaming</h1>" in group.text
+    assert client.get("/compass?department=").status_code == 200  # teams with no department
+    assert client.get("/compass?department=No+Such").status_code == 404
     assert client.get("/compass?names=hide").text.count("Checkout API") == 0
     assert client.get("/compass?week=nonsense").status_code == 422
     assert client.get("/compass/teams/no-such-team").status_code == 404
@@ -181,7 +211,14 @@ def test_cost_at_many_teams(client: TestClient) -> None:
     began = perf_counter()
     team = client.get("/compass/teams/load-0007")
     one = perf_counter() - began
-    print(f"\ncompass at {teams} teams x {weeks} weeks: overview {overview:.2f}s, team {one:.2f}s")
+    began = perf_counter()
+    busy = client.get(f"/compass?week={(START - 2 * WEEK).date()}")  # a week all 300 published
+    full = perf_counter() - began
+    print(
+        f"\ncompass at {teams} teams x {weeks} weeks: overview {overview:.2f}s, "
+        f"a week of {teams} teams by application {full:.2f}s, team {one:.2f}s"
+    )
     assert page.status_code == 200 and team.status_code == 200
+    assert busy.status_code == 200 and "300 teams" in busy.text and full < 5
     assert "load-0007" in team.text  # not in the registry file, so shown by its id
     assert overview < 5 and one < 5

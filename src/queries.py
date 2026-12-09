@@ -18,10 +18,11 @@ __all__ = [
     "all_decisions",
     "backfill_calendar",
     "compass_applications",
-    "compass_levels",
     "compass_links",
     "compass_migrations",
     "compass_requests",
+    "compass_teams",
+    "compass_week_applications",
     "compass_weeks",
     "decision_count",
     "decision_history",
@@ -418,8 +419,9 @@ def compass_migrations(db: Database) -> list[dict[str, Any]]:
     )
 
 
-def compass_levels(db: Database) -> list[dict[str, Any]]:
-    return db.query("SELECT team_id, team_level FROM teams WHERE team_level IS NOT NULL")
+def compass_teams(db: Database) -> list[dict[str, Any]]:
+    """Each team's level, department and group, as an admin set them in Icecream."""
+    return db.query("SELECT team_id, team_level, department, team_group FROM teams")
 
 
 def compass_links(db: Database) -> list[dict[str, Any]]:
@@ -442,3 +444,38 @@ def compass_applications(db: Database, run_id: str) -> list[dict[str, Any]]:
         {"run_id": run_id},
     )
     return list(json.loads(row["apps"])) if row and row["apps"] else []
+
+
+def compass_week_applications(
+    db: Database, start: datetime, department: str | None, group: str | None
+) -> list[dict[str, Any]]:
+    """One row per application for one published week, summed over the teams of a department
+    and group (``None`` is any; "" is the teams with none), from each run's saved
+    per-application counts. Names compare exactly, as they do everywhere else."""
+    binary = "COLLATE Latin1_General_100_BIN2"
+    return db.query(
+        f"""
+        SELECT a.application {binary} AS application,
+               SUM(CASE WHEN a.[schema] = 'v1' THEN a.alerts ELSE 0 END) AS v1,
+               SUM(CASE WHEN a.[schema] = 'v2' THEN a.alerts ELSE 0 END) AS v2,
+               SUM(a.rule_flagged_alerts + a.llm_flagged_alerts) AS flagged,
+               COUNT(DISTINCT p.team_id) AS teams, MIN(p.team_id) AS team_id
+        FROM portal_reviews AS p
+        JOIN run_summaries AS s ON s.run_id = p.run_id AND s.scope_kind = 'team'
+        LEFT JOIN teams AS t ON t.team_id = p.team_id
+        CROSS APPLY OPENJSON(s.payload, '$.by_application') WITH (
+            application NVARCHAR(4000), [schema] NVARCHAR(8), alerts BIGINT,
+            rule_flagged_alerts BIGINT, llm_flagged_alerts BIGINT) AS a
+        WHERE p.window_start = :start
+          AND (:any_department = 1 OR ISNULL(t.department, N'') = :department {binary})
+          AND (:any_group = 1 OR ISNULL(t.team_group, N'') = :team_group {binary})
+        GROUP BY a.application {binary}
+        """,
+        {
+            "start": start,
+            "any_department": int(department is None),
+            "department": department or "",
+            "any_group": int(group is None),
+            "team_group": group or "",
+        },
+    )

@@ -97,6 +97,8 @@ TeamFilter = Annotated[str, Query(max_length=128)]
 CompassWeek = Annotated[str, Query(pattern=r"^(|\d{4}-\d{2}-\d{2})$")]
 CompassReason = Annotated[str, Query(pattern="^(|R(?:[1-9]|10))$")]
 CompassNames = Annotated[str, Query(pattern="^(|hide)$")]
+CompassRows = Annotated[str, Query(pattern="^(|teams)$")]
+CompassPlace = Annotated[str | None, Query(max_length=128)]
 CompassSort = Annotated[str, Query(pattern="^(|" + "|".join(compass.SORTS) + ")$")]
 
 
@@ -322,7 +324,7 @@ def build_admin(settings: AdminSettings) -> FastAPI:
             {team_id: name for team_id, name, _ in registry_teams()},
             queries.compass_weeks(db),
             queries.compass_migrations(db),
-            queries.compass_levels(db),
+            queries.compass_teams(db),
             queries.compass_links(db),
             queries.compass_requests(db),
         )
@@ -334,13 +336,27 @@ def build_admin(settings: AdminSettings) -> FastAPI:
         reason: CompassReason = "",
         names: CompassNames = "",
         sort: CompassSort = "",
+        rows: CompassRows = "",
+        department: CompassPlace = None,
+        group: CompassPlace = None,
     ) -> HTMLResponse:
-        """Every team's migration progress, from published weeks only."""
+        """Migration progress of the company, a department or a group, from published weeks."""
         with database() as db:
             model = load_compass(db)
-        view = compass.choose(model, week, reason, names == "hide", sort)
+            view = compass.choose(
+                model, week, reason, names == "hide", sort, rows, department, group
+            )
+            if view.department is not None and not compass.scope(model, view):
+                raise HTTPException(404, "No team is in this department or group.")
+            applications = (
+                queries.compass_week_applications(
+                    db, model.weeks[view.week][0], view.department, view.group
+                )
+                if model.weeks and view.rows != "teams"
+                else []
+            )
         now = datetime.now(UTC).replace(tzinfo=None)
-        return HTMLResponse(compass.overview_page(model, view, now))
+        return HTMLResponse(compass.overview_page(model, view, applications, now))
 
     @app.get("/compass/teams/{team_id}", response_class=HTMLResponse)
     def compass_team(

@@ -37,6 +37,18 @@ def week(
     }
 
 
+def team(
+    team_id: str, level: str | None, department: str | None, group: str | None
+) -> dict[str, Any]:
+    return {"team_id": team_id, "team_level": level, "department": department, "team_group": group}
+
+
+APPS = [
+    {"application": "kafka", "v1": 10, "v2": 90, "flagged": 36, "teams": 2, "team_id": "kafka"},
+    {"application": "ceph", "v1": 200, "v2": 0, "flagged": 100, "teams": 1, "team_id": "storage"},
+]
+
+
 def model() -> compass.Compass:
     weeks = [
         *(week("kafka", i, 100 - 20 * i, 20 * i + 20) for i in range(4)),
@@ -64,7 +76,12 @@ def model() -> compass.Compass:
             {"team_id": "storage", "day": date(2026, 11, 3), "migrated": 2},
             {"team_id": None, "day": date(2026, 12, 2), "migrated": 4},
         ],
-        [{"team_id": "kafka", "team_level": "L3"}, {"team_id": "mail", "team_level": "L2"}],
+        [
+            team("kafka", "L3", "Data Platforms", "Streaming"),
+            team("storage", None, "Infrastructure", None),
+            team("network", None, "Infrastructure", "Network"),
+            team("mail", "L2", None, None),
+        ],
         [{"l3_team_id": "kafka", "l2_team_id": "mail"}],
         [
             {
@@ -82,6 +99,8 @@ def test_a_week_is_counted_from_its_saved_summary() -> None:
     assert (cell["v1"], cell["v2"], cell["fix"]) == (10, 90, 36)
     assert cell["meets"] == 60  # V2 alerts with nothing to fix
     assert (cell["junk"], cell["junk_R1"], cell["junk_R2"]) == (6, 4, 2)  # each junk alert once
+    # under each standard: V1 alerts to fix and hidden from panels, V2 alerts still to fix
+    assert (cell["v1_fix"], cell["hidden"], cell["v2_fix"]) == (6, 2, 30)
     assert (cell["R1"], cell["R5"], cell["R9"], cell["v1_rules"]) == (4, 2, 30, 7)
 
 
@@ -100,9 +119,18 @@ def test_company_totals_pace_and_status() -> None:
 
 def test_overview_page_shows_the_company_and_every_team() -> None:
     c = model()
-    page = compass.overview_page(c, compass.choose(c, "", "", False, ""), NOW)
+    page = compass.overview_page(c, compass.choose(c, "", "", False, "", "teams"), [], NOW)
     assert "3 of 4 teams have a published week" in page
-    assert "Old standard (V1) alerts" in page and "<strong>510</strong>" in page
+    assert "Old standard (V1)" in page and ">510</div>" in page
+    # the graphs come first, then the numbers under their standard, then the departments
+    order = [
+        "V1 alerts per week",
+        "Need fixing",
+        "New standard (V2)",
+        "Meet the standard",
+        "By department",
+    ]
+    assert [page.index(text) for text in order] == sorted(page.index(text) for text in order)
     assert "4 migrated rules of the old tool belong to no team folder" in page
     table = page[page.index("Progress by team") :]
     assert table.index("Kafka</a>") < table.index("Object Storage</a>")  # by V2 share
@@ -114,9 +142,9 @@ def test_reason_week_and_hidden_names() -> None:
     c = model()
     view = compass.choose(c, "2026-11-09", "R1", True, "name")
     assert view.week == 1
-    page = compass.overview_page(c, view, NOW)
+    page = compass.overview_page(c, view, APPS, NOW)
     assert "Alerts that need fixing: Generic message" in page
-    assert "Kafka" not in page and "Team 1" in page and "/compass/teams/" not in page
+    assert "Kafka" not in page and "Team 4" in page and "/compass/teams/" not in page
     assert compass.choose(c, "2020-01-06", "", False, "").week == 4  # unknown week: the newest
 
 
@@ -157,5 +185,44 @@ def RULE(text: str, rule_id: str) -> str:
 def test_no_published_week_yet() -> None:
     c = compass.build({"kafka": "Kafka"}, [], [], [], [], [])
     assert "No week is published yet" in compass.overview_page(
-        c, compass.choose(c, "", "", False, ""), NOW
+        c, compass.choose(c, "", "", False, ""), [], NOW
     )
+
+
+def test_departments_open_their_groups_and_teams() -> None:
+    c = model()
+    page = compass.overview_page(c, compass.choose(c, "", "", False, ""), APPS, NOW)
+    cards = page[page.index("By department") : page.index("Alerts that need fixing")]
+    assert "department=Data+Platforms" in cards and "department=Infrastructure" in cards
+    assert "No department set" in cards and 'department="' in cards  # Mail has none
+    assert ">1 team<" in cards and "1 group, 2 teams" in cards
+    assert "2 of 2 stalled or not started" in cards  # storage is stalled, network has not started
+
+    view = compass.choose(c, "", "", False, "", "teams", "Infrastructure")
+    assert compass.scope(c, view) == ["storage", "network"]
+    page = compass.overview_page(c, view, [], NOW)
+    assert "<h1>Infrastructure</h1>" in page and "Department, 2 teams." in page
+    assert ">500</div>" in page and "Kafka" not in page  # its own teams only
+    assert "By group" in page and "group=Network" in page and "No group set" in page
+    assert "belong to no team folder" not in page  # the team-less rows are the company's
+
+    group = compass.choose(c, "", "", False, "", "teams", "Infrastructure", "Network")
+    assert compass.scope(c, group) == ["network"]
+    page = compass.overview_page(c, group, [], NOW)
+    assert "<h1>Network</h1>" in page and "By group" not in page and "Object Storage" not in page
+    assert compass.choose(c, "", "", False, "", "", None, "Network").group is None  # no group alone
+
+
+def test_rows_are_applications_unless_teams_are_asked_for() -> None:
+    c = model()
+    page = compass.overview_page(c, compass.choose(c, "", "", False, ""), APPS, NOW)
+    table = page[page.index("Progress by application") :]
+    assert "Progress by team" not in page and "rows=teams" in page
+    assert table.index(">ceph<") < table.index(">kafka<")  # most alerts first
+    assert "2 teams" in table and "Object Storage</a>" in table  # one team: a link to it
+    assert "V1 only" in table and "V1 and V2" in table and ">90%<" in table and ">50%<" in table
+    by_share = compass.overview_page(c, compass.choose(c, "", "", False, "share"), APPS, NOW)
+    table = by_share[by_share.index("Progress by application") :]
+    assert table.index(">kafka<") < table.index(">ceph<")
+    hidden = compass.overview_page(c, compass.choose(c, "", "", True, ""), APPS, NOW)
+    assert "Object Storage" not in hidden and "/compass/teams/" not in hidden

@@ -14,21 +14,42 @@ They decided:
 - The old and the new standard are two time graphs side by side; alerts that need fixing can
   be filtered by reason; alerts that meet the standard have their own graph.
 
+On 2026-12-09, after the first feedback round, they decided:
+
+- The page order is: the V1 and V2 graphs, then the numbers grouped under the standard they
+  belong to (need fixing, junk and hidden under V1; meet the standard, still to fix and rules
+  migrated under V2), then where teams are and the departments, then the rest.
+- A team has a department and a group inside it. Admins set both on the team in Icecream, as
+  they set its level (migration 029, `teams.department` and `teams.team_group`, free text).
+  The company page opens a department, a department opens a group.
+- A "technology" is an application: the progress table lists applications, so the alerts of
+  one application count together whichever LVL2 or LVL3 team they reach.
+
 The assistant chose, and this records, how it is built. These are open to the review:
 
 - It lives in the admin console at `/compass` and `/compass/teams/{team}`, because the console
   already reads every table it needs and has no team-facing audience.
 - It reads published weeks only: one saved summary row per team and week (primary-key read),
-  the migration log grouped by team and day, team levels and links, and open requests. It
-  reads no alerts, no Elasticsearch and no Grafana, and adds no table, migration or engine
-  change. Measured on SQL Server with 300 teams, 12 weeks each and 60,000 logged migrations:
-  about 1.5 s for the overview and 0.9 s for a team page
-  (`tests/integration/test_compass.py::test_cost_at_many_teams`).
+  the migration log grouped by team and day, each team's level, department and group, team
+  links, and open requests. The application table reads the per-application counts the same
+  summary rows hold, for the one week on screen, summed in SQL. It reads no alerts, no
+  Elasticsearch and no Grafana, and changes no engine code. Measured on SQL Server with 300
+  teams, 12 weeks each and 60,000 logged migrations
+  (`tests/integration/test_compass.py::test_cost_at_many_teams`, which prints the times).
 - Every count is of distinct alerts that fired in the published week. A silent rule is not
   counted, and a team with no published week that week is left out of that week's totals.
 - "Meet the standard" is V2 alerts with no finding and no readiness gap. "Need fixing" is
   alerts with at least one finding; filtered by a reason it is the alerts failing that check,
   so an alert failing two checks appears under both.
+- Junk and hidden count V1 alerts only, since they sit under the old standard. "Need fixing"
+  under V1 is V1 alerts with a finding; "still to fix" under V2 is every V2 alert that does
+  not meet the standard, so the two V2 numbers add up to the V2 total.
+- An application row shows alerts, V2 share and the share that need fixing. It has no rules
+  migrated, pace or status: the migration log knows the team, not the application. The team
+  table with those columns is one link away ("Show teams"). At most 50 applications are
+  listed.
+- A department or group is matched exactly as typed; two spellings are two departments. Teams
+  with none are shown together as "No department set".
 - "Stalled" is a team whose V1 alerts still fire and that migrated no rule in the last four
   weeks in view.
 - A migration is counted as Icecream counts it (clone, clone-and-delete, assistant, request).
@@ -39,8 +60,8 @@ The assistant chose, and this records, how it is built. These are open to the re
   console has no login, so this is a presentation aid and not access control.
 
 Left out, each needing its own decision: the Grafana-versus-direct split (the run does not
-save that count), progress by branch and section (teams carry neither), a weekly count of V1
+save that count), a weekly count of V1
 rules left, and a projected finish date (the weekly summary page already shows one).
 
-Admin owns the change. Portal views, shared and operations libraries, migrations and outputs
-are unchanged. Nothing is pushed or merged to main before the review.
+Admin owns the change. Portal views, shared and operations libraries and outputs are
+unchanged; migration 029 adds the two team columns. Nothing is pushed or merged to main before the review.
