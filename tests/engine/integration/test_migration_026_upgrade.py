@@ -138,9 +138,14 @@ def upgraded() -> Iterator[Database]:
         db.rollback()
 
     applied, _already = migrations.migrate(CONFIG.sql, DB)
-    assert applied == [*NEW, "027_rule_changes", "028_team_links_requests"]
+    assert applied == [
+        *NEW,
+        "027_rule_changes",
+        "028_team_links_requests",
+        "029_team_department_group",
+    ]
     with connect(CONFIG.sql, DB) as db:
-        assert migrations.current_revision(db) == "028_team_links_requests"
+        assert migrations.current_revision(db) == "029_team_department_group"
         assert _counts(db) == before
         check_schema(db)
         yield db
@@ -350,6 +355,11 @@ def test_a_failed_026_rolls_back_completely_and_a_retry_applies_it(
             db.commit()
 
     applied, _already = migrations.migrate(CONFIG.sql, DB)
-    assert applied == ["026_rule_migrations", "027_rule_changes", "028_team_links_requests"]
+    assert applied == [
+        "026_rule_migrations",
+        "027_rule_changes",
+        "028_team_links_requests",
+        "029_team_department_group",
+    ]
     with connect(CONFIG.sql, DB) as db:
         check_schema(db)

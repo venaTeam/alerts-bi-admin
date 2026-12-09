@@ -156,10 +156,11 @@ def test_019_erases_names_and_keeps_everything_else(monkeypatch: pytest.MonkeyPa
         "026_rule_migrations",
         "027_rule_changes",
         "028_team_links_requests",
+        "029_team_department_group",
     ]
 
     with connect(CONFIG.sql, DB) as db:
-        assert migrations.current_revision(db) == "028_team_links_requests"
+        assert migrations.current_revision(db) == "029_team_department_group"
         assert _counts(db) == before
         check_schema(db)
         publications = db.query(

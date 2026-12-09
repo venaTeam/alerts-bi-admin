@@ -78,10 +78,11 @@ def test_020_adds_operator_columns_and_keeps_every_review(monkeypatch: pytest.Mo
         "026_rule_migrations",
         "027_rule_changes",
         "028_team_links_requests",
+        "029_team_department_group",
     ]
 
     with connect(CONFIG.sql, DB) as db:
-        assert migrations.current_revision(db) == "028_team_links_requests"
+        assert migrations.current_revision(db) == "029_team_department_group"
         check_schema(db)
         after = _reviews(db)
         # Every earlier column keeps its value and position; the two new ones come last.

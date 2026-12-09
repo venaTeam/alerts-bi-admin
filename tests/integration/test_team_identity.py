@@ -91,6 +91,7 @@ def test_upgrade_preserves_rows_and_case_distinct_publications(
         "026_rule_migrations",
         "027_rule_changes",
         "028_team_links_requests",
+        "029_team_department_group",
     ]
     with connect(CONFIG.sql, DB) as db:
         check_schema(db)
