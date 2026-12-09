@@ -27,7 +27,17 @@ from alerts_bi_shared.ui.html import h
 
 from .pages import chip, icon, layout, summary_link
 
-__all__ = ["SORTS", "Compass", "View", "build", "choose", "overview_page", "scope", "team_page"]
+__all__ = [
+    "SORTS",
+    "Compass",
+    "View",
+    "build",
+    "choose",
+    "overview_page",
+    "scope",
+    "team_page",
+    "tree_page",
+]
 
 RULES = (*CORE_RULE_IDS, *V2_READINESS_RULE_IDS)
 #: "Junk" alerts: generic message, heartbeat, placeholder identity (product owner, 2026-12-08).
@@ -779,6 +789,11 @@ def overview_page(
             if unassigned
             else ""
         )
+        + (
+            f' <a href="{h(_href(compass, view, "/compass/tree"))}">Departments, groups and teams as a tree</a>'
+            if whole
+            else ""
+        )
         + "</p>"
         + top_charts
         + _numbers(compass, view, counted, _source_total(sources, counted))
@@ -861,6 +876,72 @@ def _team_table(
         + th("status", "Status")
         + f"</tr></thead><tbody>{''.join(rows)}</tbody></table></div>"
     )
+
+
+def tree_page(compass: Compass, view: View) -> str:
+    """Every team under its department and group, as admins mapped them in Icecream."""
+    if not compass.weeks:
+        return _empty()
+    index = view.week
+    start = compass.weeks[index][0]
+    tree: dict[str, dict[str, list[str]]] = {}
+    for team in compass.names:
+        department, group = compass.org.get(team, ("", ""))
+        tree.setdefault(department, {}).setdefault(group, []).append(team)
+
+    def unset_last(key: str) -> tuple[bool, str]:
+        return key == "", key.lower()
+
+    def leaf(team: str) -> str:
+        level = compass.levels.get(team)
+        phase = compass.phases.get((team, start))
+        return (
+            f'<li><a href="{h(_href(compass, view, _team_path(team)))}">{h(compass.names[team])}</a> '
+            + (chip("LVL" + level[1:]) + " " if level else "")
+            + (
+                f'<span class="abi-muted abi-small">{h(PHASE_LABELS[phase])}</span> '
+                if phase
+                else ""
+            )
+            + chip(*STATUS[status(compass, team, index)])
+            + "</li>"
+        )
+
+    def branch(title: str, place: tuple[str, str | None], members: Sequence[str], body: str) -> str:
+        cell = total(compass, index, members)
+        return (
+            f'<li><details open><summary><a href="{h(_href(compass, view, "/compass", scope=place))}">{h(title)}</a> '
+            f'<span class="abi-muted abi-small">{_count(len(members), "team")} · V2 share '
+            f"{_pct(cell['v2'], cell['v1'] + cell['v2'])}</span></summary><ul>{body}</ul></details></li>"
+        )
+
+    departments = []
+    for department in sorted(tree, key=unset_last):
+        groups = tree[department]
+        body = "".join(
+            branch(
+                group or "No group set",
+                (department, group),
+                groups[group],
+                "".join(
+                    leaf(t) for t in sorted(groups[group], key=lambda t: compass.names[t].lower())
+                ),
+            )
+            for group in sorted(groups, key=unset_last)
+        )
+        members = [team for group in groups.values() for team in group]
+        departments.append(
+            branch(department or "No department set", (department, None), members, body)
+        )
+    mapped = len(compass.names) - sum(len(g) for g in tree.get("", {}).values())
+    body = (
+        f'<a class="abi-back" href="{h(_href(compass, view, "/compass", scope=(None, None)))}">{icon("back")}Company</a>'
+        '<div class="abi-head"><div><h1>Departments, groups and teams</h1>'
+        f'<p class="abi-sub">{mapped} of {_count(len(compass.names), "team")} have a department. '
+        "An admin sets a team's department and group on the team in Icecream.</p></div></div>"
+        f'<section class="abi-panel tight"><ul class="abi-compass-tree">{"".join(departments)}</ul></section>'
+    )
+    return layout("Departments · Compass", _wrap(body), nav="compass", wide=True)
 
 
 def _compare_bar(value: float, middle: float, top: float, css: str) -> str:

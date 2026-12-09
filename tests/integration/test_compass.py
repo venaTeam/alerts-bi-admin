@@ -168,6 +168,9 @@ def test_pages_render_from_sql(client: TestClient) -> None:
     assert "<h1>Streaming</h1>" in group.text
     assert client.get("/compass?department=").status_code == 200  # teams with no department
     assert client.get("/compass?department=No+Such").status_code == 404
+    tree = client.get("/compass/tree")
+    assert tree.status_code == 200 and "Data Platforms" in tree.text and "Streaming" in tree.text
+    assert "/compass/tree" in page.text
     assert client.get("/compass?names=hide").text.count("Checkout API") == 0
     assert client.get("/compass?week=nonsense").status_code == 422
     assert client.get("/compass/teams/no-such-team").status_code == 404

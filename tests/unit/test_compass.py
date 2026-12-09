@@ -246,3 +246,21 @@ def test_where_alerts_come_from() -> None:
     team = compass.team_page(c, compass.choose(c, "", "", False, ""), "kafka", [], SOURCES, NOW)
     assert "Grafana rules <strong>80%</strong>" in team
     assert "No alert is listed" in compass.overview_page(c, view, APPS, {}, NOW)
+
+
+def test_tree_lists_every_team_under_its_department_and_group() -> None:
+    c = model()
+    page = compass.tree_page(c, compass.choose(c, "", "", False, ""))
+    assert "3 of 4 teams have a department" in page
+    order = [
+        "Data Platforms",
+        "Streaming",
+        "Kafka</a>",
+        ">Infrastructure<",
+        ">Network<",
+        "Networking</a>",
+    ]
+    order += ["No group set", "Object Storage</a>", "No department set", "Mail</a>"]  # unset last
+    assert [page.index(text) for text in order] == sorted(page.index(text) for text in order)
+    assert "department=Infrastructure&amp;group=Network" in page and "/compass/teams/kafka" in page
+    assert "2 teams · V2 share 2%" in page and "style=" not in page  # Infrastructure: 10 of 510

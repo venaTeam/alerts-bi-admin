@@ -286,6 +286,8 @@ html,body{margin:0;min-height:100%;color-scheme:light}body{background:#f4f6f8}
 #abi-console .abi-key.v1{background:var(--v1)}#abi-console .abi-key.v2{background:var(--v2)}
 #abi-console .abi-key.grafana,#abi-console svg.abi-pie .direct{background:#8e99e0;fill:#94600f}#abi-console .abi-key.direct{background:#94600f}
 #abi-console svg.abi-pie{width:140px;height:140px;flex:none}#abi-console svg.abi-pie .grafana{fill:none;stroke:#8e99e0;stroke-width:16}
+#abi-console .abi-compass-tree,#abi-console .abi-compass-tree ul{list-style:none;margin:0;padding-left:22px}
+#abi-console ul.abi-compass-tree{padding-left:0}#abi-console .abi-compass-tree li{margin:8px 0}#abi-console .abi-compass-tree summary{cursor:pointer}
 #abi-console .abi-compass-pie{display:flex;flex-wrap:wrap;gap:20px;align-items:center;margin-bottom:10px}
 """
 

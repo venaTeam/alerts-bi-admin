@@ -361,6 +361,13 @@ def build_admin(settings: AdminSettings) -> FastAPI:
         now = datetime.now(UTC).replace(tzinfo=None)
         return HTMLResponse(compass.overview_page(model, view, applications, sources, now))
 
+    @app.get("/compass/tree", response_class=HTMLResponse)
+    def compass_tree(request: Request, week: CompassWeek = "") -> HTMLResponse:
+        """Every team under its department and group."""
+        with database() as db:
+            model = load_compass(db)
+        return HTMLResponse(compass.tree_page(model, compass.choose(model, week, "", False, "")))
+
     @app.get("/compass/teams/{team_id}", response_class=HTMLResponse)
     def compass_team(
         request: Request,
