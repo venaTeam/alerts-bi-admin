@@ -97,6 +97,7 @@ REQUIRED_COLUMNS: dict[str, str] = {
         "id, rule_uid, rule_title, folder_uid, from_team_id, to_team_id, state, asked, final, "
         "note, requested_by, requested_at, decided_by, decided_at, reason, copy_uid"
     ),
+    "deleted_rule_backups": "id, rule_uid, folder_uid, title, deleted_by, deleted_at, definition",
 }
 
 
@@ -123,6 +124,7 @@ def check_schema(db: Database) -> None:
         "027_rule_changes",
         "028_team_links_requests",
         "029_team_department_group",
+        "030_deleted_rule_backups",
     ):
         if (
             db.query_one(
