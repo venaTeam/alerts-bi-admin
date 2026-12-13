@@ -66,6 +66,23 @@ The assistant chose, and this records, how it is built. These are open to the re
 - "Hide team names" replaces names with numbers and removes the links to team pages. The
   console has no login, so this is a presentation aid and not access control.
 
+## Window: week, month or quarter (product owner, 2026-12-13)
+
+After the first test deploy the product owner asked to look over time, not one week at a time,
+and chose "average per week over a month or more than a month":
+
+- A Window choice: Week, Month or Quarter. A month or a quarter holds the published weeks that
+  start in it; the charts show one point per week, month or quarter.
+- By month or quarter every alert number is a week's average: each team's average over the
+  weeks it published in the period, summed over teams. The applications table divides by the
+  period's published weeks, and where alerts come from by each team's weeks. Averages round half
+  up, as SQL Server's ROUND does. Rules migrated stay the period's exact total; the pace is still
+  rules a week over the last four weeks.
+- Each window reads only the history it draws: the newest 12 weeks, 26 weeks (6 months) or 52
+  weeks (a year). At 300 teams a year of rows costs about 2 s of SQL; every page stays under 5 s
+  (`tests/integration/test_compass.py::test_cost_at_many_teams`).
+- The tree page stays weekly.
+
 Left out, each needing its own decision: a weekly count of V1
 rules left, and a projected finish date (the weekly summary page already shows one).
 

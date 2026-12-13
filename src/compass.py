@@ -12,8 +12,8 @@ from __future__ import annotations
 import json
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
-from datetime import date, datetime
+from dataclasses import dataclass, replace
+from datetime import date, datetime, timedelta
 from statistics import median
 from typing import Any
 from urllib.parse import urlencode
@@ -28,12 +28,16 @@ from alerts_bi_shared.ui.html import h
 from .pages import chip, icon, layout, summary_link
 
 __all__ = [
+    "HISTORY",
     "SORTS",
+    "WINDOWS",
     "Compass",
     "View",
+    "average_applications",
     "build",
     "choose",
     "overview_page",
+    "periods",
     "scope",
     "team_page",
     "tree_page",
@@ -44,6 +48,11 @@ RULES = (*CORE_RULE_IDS, *V2_READINESS_RULE_IDS)
 JUNK = ("R1", "R2", "R3")
 HIDDEN = "R5"
 PACE_WEEKS = 4
+#: A window groups published weeks: one week, the weeks that start in a month, or in a quarter.
+WINDOWS = ("week", "month", "quarter")
+#: Newest published weeks each window reads: 12 weeks, 6 months, a year. The read grows with
+#: teams x weeks (2.1 s of SQL for 300 teams x 52 weeks, tests/integration/test_compass.py).
+HISTORY = {"week": 12, "month": 26, "quarter": 52}
 SORTS = ("share", "name", "phase", "migrated", "pace", "fix", "ready", "status", "alerts")
 #: Applications listed before the rest are summed up in one line.
 APPLICATIONS_SHOWN = 50
@@ -88,6 +97,8 @@ class View:
     department: str | None = None
     """None is the whole company; "" is the teams with no department."""
     group: str | None = None
+    window: str = "week"
+    """"week", or "month" or "quarter": then every alert number is a week's average."""
 
 
 def facts(row: Mapping[str, Any]) -> Counter[str]:
@@ -146,6 +157,66 @@ def build(
     )
 
 
+def _half_up(value: float) -> int:
+    """A count's average rounded as SQL Server's ROUND does (1.5 is 2, 2.5 is 3)."""
+    return int(value + 0.5)
+
+
+def _period_key(window: str, start: datetime) -> tuple[int, int]:
+    if window == "month":
+        return start.year, start.month
+    if window == "quarter":
+        return start.year, (start.month - 1) // 3
+    return start.toordinal(), 0
+
+
+def periods(compass: Compass, window: str) -> Compass:
+    """The compass by month or quarter: one entry per period, from its first published week's
+    start to its last one's end. Each team's alert counts are its average over the weeks it was
+    published in that period (product owner, 2026-12-13), so a month reads like a week. Rules
+    migrated stay exact totals: they are counted by day between the period's dates."""
+    if window not in WINDOWS[1:]:
+        return compass
+    grouped: dict[tuple[int, int], list[tuple[datetime, datetime]]] = {}
+    for week in compass.weeks:
+        grouped.setdefault(_period_key(window, week[0]), []).append(week)
+    cells: dict[tuple[str, datetime], Counter[str]] = {}
+    phases: dict[tuple[str, datetime], str] = {}
+    runs: dict[tuple[str, datetime], str] = {}
+    for weeks in grouped.values():
+        start = weeks[0][0]
+        for team in compass.names:
+            mine = [w for w, _ in weeks if (team, w) in compass.cells]
+            if not mine:
+                continue
+            summed: Counter[str] = Counter()
+            for monday in mine:
+                summed.update(compass.cells[(team, monday)])
+            cells[(team, start)] = Counter({k: _half_up(v / len(mine)) for k, v in summed.items()})
+            phases[(team, start)] = compass.phases[(team, mine[-1])]
+            runs[(team, start)] = compass.runs[(team, mine[-1])]
+    return replace(
+        compass,
+        weeks=tuple((weeks[0][0], weeks[-1][1]) for weeks in grouped.values()),
+        cells=cells,
+        phases=phases,
+        runs=runs,
+    )
+
+
+def average_applications(rows: Sequence[Mapping[str, Any]], weeks: int) -> list[dict[str, Any]]:
+    """Saved per-application rows of several runs of one team, as a week's average."""
+    summed: dict[tuple[str, str], Counter[str]] = {}
+    for row in rows:
+        cell = summed.setdefault((str(row["application"]), str(row["schema"])), Counter())
+        for key in ("alerts", "rule_flagged_alerts", "llm_flagged_alerts"):
+            cell[key] += int(row[key])
+    return [
+        {"application": app, "schema": schema, **{k: _half_up(v / weeks) for k, v in cell.items()}}
+        for (app, schema), cell in summed.items()
+    ]
+
+
 def choose(
     compass: Compass,
     week: str,
@@ -155,11 +226,17 @@ def choose(
     rows: str = "",
     department: str | None = None,
     group: str | None = None,
+    window: str = "week",
 ) -> View:
-    """The view a request asks for; an unknown week falls back to the newest."""
-    starts = [start.date().isoformat() for start, _ in compass.weeks]
-    index = starts.index(week) if week in starts else len(starts) - 1
-    return View(index, reason, hide, sort, rows, department, None if department is None else group)
+    """The view a request asks for. ``week`` is a date: the period that holds it, else the
+    newest."""
+    index = len(compass.weeks) - 1
+    for i, (start, end) in enumerate(compass.weeks):
+        if start.date().isoformat() <= week < end.date().isoformat():
+            index = i
+    window = window if window in WINDOWS else "week"
+    group = None if department is None else group
+    return View(index, reason, hide, sort, rows, department, group, window)
 
 
 def scope(compass: Compass, view: View) -> list[str]:
@@ -198,11 +275,12 @@ def _to_date(compass: Compass, teams: Iterable[str | None] | None, index: int) -
 
 
 def pace(compass: Compass, teams: Iterable[str | None] | None, index: int) -> float:
-    """Rules migrated a week, averaged over the last ``PACE_WEEKS`` weeks in view."""
-    first = max(0, index - PACE_WEEKS + 1)
+    """Rules migrated a week, averaged over the last ``PACE_WEEKS`` weeks before the end of
+    the week or period at ``index`` (fewer when the view starts later)."""
+    until = compass.weeks[index][1].date()
+    since = max(until - timedelta(weeks=PACE_WEEKS), compass.weeks[0][0].date())
     keys = None if teams is None else list(teams)
-    moved = migrated(compass, keys, compass.weeks[first][0].date(), compass.weeks[index][1].date())
-    return moved / (index - first + 1)
+    return migrated(compass, keys, since, until) / max(1, round((until - since).days / 7))
 
 
 def status(compass: Compass, team: str, index: int) -> str:
@@ -216,7 +294,8 @@ def status(compass: Compass, team: str, index: int) -> str:
     if phase == "phase_0":
         return "not_started"
     # Stalled: V1 alerts still fire and no rule was migrated in the last PACE_WEEKS weeks.
-    if cell["v1"] and index >= PACE_WEEKS - 1 and pace(compass, [team], index) == 0:
+    seen = compass.weeks[index][1] - compass.weeks[0][0]
+    if cell["v1"] and seen >= timedelta(weeks=PACE_WEEKS) and pace(compass, [team], index) == 0:
         return "stalled"
     return "moving"
 
@@ -239,10 +318,23 @@ def _label(compass: Compass, view: View, team: str) -> str:
     return compass.names[team]
 
 
+def _word(view: View) -> str:
+    return view.window
+
+
+def _period(view: View, start: datetime, end: datetime) -> str:
+    if view.window == "month":
+        return f"{start:%B %Y}"
+    if view.window == "quarter":
+        return f"Q{(start.month - 1) // 3 + 1} {start.year}"
+    return format_week(start, end)
+
+
 def _href(compass: Compass, view: View, path: str = "/compass", **changes: Any) -> str:
     week = changes.get("week", view.week)
     query = {
         "week": compass.weeks[week][0].date().isoformat(),
+        "window": "" if view.window == "week" else view.window,
         "reason": changes.get("reason", view.reason),
     }
     if path == "/compass":
@@ -268,13 +360,13 @@ def _team_path(team: str) -> str:
     return "/compass/teams/" + encode_team_id(team)
 
 
-def _change(now: Counter[str], before: Counter[str] | None, key: str) -> str:
+def _change(now: Counter[str], before: Counter[str] | None, key: str, word: str = "week") -> str:
     if before is None:
         return ""
     if now[key] == before[key]:
-        return "Same as the week before"
+        return f"Same as the {word} before"
     more = "more" if now[key] > before[key] else "fewer"
-    return f"{abs(now[key] - before[key]):,} {more} than the week before"
+    return f"{abs(now[key] - before[key]):,} {more} than the {word} before"
 
 
 def _chart(
@@ -292,12 +384,14 @@ def _chart(
         if number is not None:
             points.append(
                 ChartPoint(
-                    label=f"{start.day} {start:%b}",
+                    label=f"{start.day} {start:%b}"
+                    if view.window == "week"
+                    else _period(view, start, end),
                     value=number,
                     window_start=start,
                     window_end=end,
                     href=_href(compass, view, path, week=index),
-                    title=f"{format_week(start, end)}: {number:,}",
+                    title=f"{_period(view, start, end)}: {number:,}",
                     selected=index == view.week,
                 )
             )
@@ -318,18 +412,19 @@ def _charts(
 ) -> tuple[str, str]:
     """(V1 and V2 per week, the other weekly charts)."""
 
-    def cell(index: int) -> Counter[str] | None:
-        got = total(compass, index, teams)
-        return got if got["teams"] else None
+    # each week's or period's total once, for all five charts
+    cells = [total(compass, index, teams) for index in range(len(compass.weeks))]
 
     def of(key: str) -> Callable[[int], int | None]:
-        return lambda index: None if (got := cell(index)) is None else got[key]
+        return lambda index: cells[index][key] if cells[index]["teams"] else None
 
     reason = RULE_TEXT[view.reason].title if view.reason else ""
+    # by month or quarter each point is the period's weekly average; migrations stay totals
+    each = "" if view.window == "week" else f", a week on average in each {_word(view)}"
     top = (
         '<div class="abi-compass-grid">'
-        + _chart(compass, view, path, "Old standard: V1 alerts per week", "v1", of("v1"))
-        + _chart(compass, view, path, "New standard: V2 alerts per week", "v2", of("v2"))
+        + _chart(compass, view, path, f"Old standard: V1 alerts per week{each}", "v1", of("v1"))
+        + _chart(compass, view, path, f"New standard: V2 alerts per week{each}", "v2", of("v2"))
         + "</div>"
     )
     rest = (
@@ -338,7 +433,7 @@ def _charts(
             compass,
             view,
             path,
-            f"Alerts that need fixing: {reason}" if reason else "Alerts that need fixing",
+            (f"Alerts that need fixing: {reason}" if reason else "Alerts that need fixing") + each,
             "fix",
             of(view.reason or "fix"),
             "V1 and V2 alerts that failed this check. An alert that fails several checks counts under each."
@@ -349,7 +444,7 @@ def _charts(
             compass,
             view,
             path,
-            "Alerts that meet the standard",
+            "Alerts that meet the standard" + each,
             "meets",
             of("meets"),
             "V2 alerts with no finding and no missing impact or runbook.",
@@ -358,7 +453,7 @@ def _charts(
             compass,
             view,
             path,
-            "Rules migrated per week",
+            f"Rules migrated per {_word(view)}",
             "v2",
             lambda index: _in_week(compass, teams, index),
         )
@@ -367,10 +462,10 @@ def _charts(
     return top, rest
 
 
-def _sources(grafana: int, alerts: int) -> str:
+def _sources(grafana: int, alerts: int, word: str = "week") -> str:
     """Where the week's alerts come from: Grafana rules, or sent straight to the pipeline."""
     if not alerts:
-        body = '<p class="abi-muted">No alert is listed for this week.</p>'
+        body = f'<p class="abi-muted">No alert is listed for this {word}.</p>'
     else:
         share = grafana / alerts
         rows = (
@@ -418,8 +513,10 @@ def _numbers(
         f"{RULE_TEXT[r].title.lower()} {now[f'junk_{r}']:,}" for r in JUNK if now[f"junk_{r}"]
     )
 
+    word = _word(view)
+
     def group(css: str, title: str, key: str, line: str, *details: tuple[str, int, str]) -> str:
-        change = _change(now, before, key)
+        change = _change(now, before, key, word)
         return (
             f'<section class="abi-panel tight abi-compass-group {css}">'
             f'<div class="abi-total-name">{h(title)}</div>'
@@ -434,8 +531,15 @@ def _numbers(
             + "</div></section>"
         )
 
+    average = (
+        ""
+        if word == "week"
+        else f"<p class=\"abi-small abi-muted\">Alert numbers are a week's average over the {word}'s "
+        "published weeks, each team over the weeks it published. Rules migrated are totals.</p>"
+    )
     return (
-        '<div class="abi-compass-grid three">'
+        average
+        + '<div class="abi-compass-grid three">'
         + group(
             "v1",
             "Old standard (V1) alerts",
@@ -446,9 +550,13 @@ def _numbers(
                 now["v1_fix"],
                 f"{_pct(now['v1_fix'], now['v1'])} of V1 alerts have a finding",
             ),
-            ("Junk alerts", now["junk"], junk or "none this week"),
+            ("Junk alerts", now["junk"], junk or f"none this {word}"),
             ("Hidden from panels", now["hidden"], "alerts that no panel of the team shows"),
-            ("V1 rules that fired", now["v1_rules"], "distinct V1 rules behind this week's alerts"),
+            (
+                "V1 rules that fired",
+                now["v1_rules"],
+                f"distinct V1 rules behind this {word}'s alerts",
+            ),
         )
         + group(
             "v2",
@@ -464,11 +572,11 @@ def _numbers(
             (
                 "Rules migrated",
                 _to_date(compass, teams, view.week),
-                f"{_in_week(compass, teams, view.week):,} this week, "
+                f"{_in_week(compass, teams, view.week):,} this {word}, "
                 f"{pace(compass, teams, view.week):.1f} a week lately",
             ),
         )
-        + _sources(*source)
+        + _sources(*source, word)
         + "</div>"
     )
 
@@ -476,8 +584,12 @@ def _numbers(
 def _controls(compass: Compass, view: View, path: str, names: bool) -> str:
     weeks = "".join(
         f'<option value="{start.date().isoformat()}"{" selected" if i == view.week else ""}>'
-        f"{h(format_week(start, end))}</option>"
+        f"{h(_period(view, start, end))}</option>"
         for i, (start, end) in reversed(list(enumerate(compass.weeks)))
+    )
+    windows = "".join(
+        f'<option value="{w}"{" selected" if w == view.window else ""}>{w.capitalize()}</option>'
+        for w in WINDOWS
     )
     reasons = '<option value="">All reasons</option>' + "".join(
         f'<option value="{r}"{" selected" if r == view.reason else ""}>{r} {h(RULE_TEXT[r].title)}</option>'
@@ -492,7 +604,8 @@ def _controls(compass: Compass, view: View, path: str, names: bool) -> str:
     )
     return (
         f'<form class="abi-filters" method="get" action="{h(path)}">'
-        f'<div class="abi-field"><label for="compass-week">Week</label><select id="compass-week" name="week">{weeks}</select></div>'
+        f'<div class="abi-field"><label for="compass-window">Window</label><select id="compass-window" name="window">{windows}</select></div>'
+        f'<div class="abi-field"><label for="compass-week">{_word(view).capitalize()}</label><select id="compass-week" name="week">{weeks}</select></div>'
         f'<div class="abi-field"><label for="compass-reason">Reason to fix</label><select id="compass-reason" name="reason">{reasons}</select></div>'
         f"{shown}"
         + "".join(
@@ -661,7 +774,10 @@ def _application_table(
             f'<td class="num">{_pct(a["v2"], alerts)}</td>'
             f'<td class="num">{_pct(a["flagged"], alerts)}</td></tr>'
         )
-    body = "".join(rows) or '<tr><td colspan="7">No application has alerts this week.</td></tr>'
+    body = (
+        "".join(rows)
+        or f'<tr><td colspan="7">No application has alerts this {_word(view)}.</td></tr>'
+    )
 
     def th(key: str, label: str, css: str = "") -> str:
         return _th(compass, view, sort, key, label, css)
@@ -730,7 +846,7 @@ def overview_page(
             f'<td class="num">{compass.cells[(t, start)]["v1"]:,} V1 alerts</td></tr>'
             for t in attention
         )
-        or '<tr><td colspan="2">No team is stalled or waiting to start this week.</td></tr>'
+        or f'<tr><td colspan="2">No team is stalled or waiting to start this {_word(view)}.</td></tr>'
     )
     requests = (
         f"{len(waiting)} migration requests between LVL2 and LVL3 teams are waiting; the oldest for {max(waiting)} days."
@@ -748,7 +864,7 @@ def overview_page(
             for r in worst
             if company[r]
         )
-        or '<tr><td colspan="3">No alert failed a check this week.</td></tr>'
+        or f'<tr><td colspan="3">No alert failed a check this {_word(view)}.</td></tr>'
     )
 
     if view.rows == "teams":
@@ -783,7 +899,7 @@ def overview_page(
         f'<p class="abi-sub">{h(sub)} Counts are distinct alerts that fired in the '
         "published week; a rule that stayed silent is not counted.</p></div></div>"
         + _controls(compass, view, "/compass", names=True)
-        + f'<p class="abi-small abi-muted">{h(format_week(start, end))}: {len(published)} of {len(teams)} teams have a published week.'
+        + f'<p class="abi-small abi-muted">{h(_period(view, start, end))}: {len(published)} of {len(teams)} teams have a published week{"" if view.window == "week" else " in it"}.'
         + (
             f" {unassigned:,} migrated rules of the old tool belong to no team folder and count for the company only."
             if unassigned
@@ -1052,7 +1168,7 @@ def team_page(
         body = (
             head
             + (
-                f'<section class="abi-panel abi-empty"><p>No week is published for this team for {h(format_week(start, end))}. '
+                f'<section class="abi-panel abi-empty"><p>No week is published for this team for {h(_period(view, start, end))}. '
                 "This does not mean the team has finished.</p></section>"
             )
             + top_charts
@@ -1117,7 +1233,7 @@ def team_page(
             f'<td class="num">{_pct(a["flagged"], a["v1"] + a["v2"])}</td></tr>'
             for name, a in ranked[:15]
         )
-        or '<tr><td colspan="5">No application has alerts this week.</td></tr>'
+        or f'<tr><td colspan="5">No application has alerts this {_word(view)}.</td></tr>'
     )
     more = (
         f'<p class="abi-small abi-muted">And {len(ranked) - 15} more applications with fewer alerts.</p>'
@@ -1157,6 +1273,6 @@ def team_page(
         '<th scope="col" class="num">V2 share</th><th scope="col" class="num">Flagged</th></tr></thead>'
         f"<tbody>{app_rows}</tbody></table>{more}</section>"
         f'<section class="abi-panel tight"><h3>Migration requests</h3><table class="abi-table"><tbody>{request_rows}</tbody></table></section></div>'
-        f'<p><a href="{h(summary_link(team, compass.runs[(team, start)]))}">Open this week\'s full summary</a></p>'
+        f'<p><a href="{h(summary_link(team, compass.runs[(team, start)]))}">Open {"this" if view.window == "week" else "the newest"} week\'s full summary</a></p>'
     )
     return layout(f"{compass.names[team]} · Compass", _wrap(body), nav="compass", wide=True)

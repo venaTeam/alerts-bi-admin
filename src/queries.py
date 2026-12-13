@@ -7,7 +7,7 @@ views. Both use the application's SQL credential.
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from alerts_bi_shared.db.connection import Database
@@ -448,18 +448,23 @@ def compass_applications(db: Database, run_id: str) -> list[dict[str, Any]]:
 
 
 def compass_week_applications(
-    db: Database, start: datetime, department: str | None, group: str | None
+    db: Database,
+    start: datetime,
+    department: str | None,
+    group: str | None,
+    end: datetime | None = None,
 ) -> list[dict[str, Any]]:
-    """One row per application for one published week, summed over the teams of a department
-    and group (``None`` is any; "" is the teams with none), from each run's saved
-    per-application counts. Names compare exactly, as they do everywhere else."""
+    """One row per application for the published weeks that start in [start, end) (one week
+    when ``end`` is None), summed over the teams of a department and group (``None`` is any;
+    "" is the teams with none), from each run's saved per-application counts, and divided by
+    the number of those weeks: a week's average. Names compare exactly, as everywhere else."""
     binary = "COLLATE Latin1_General_100_BIN2"
     return db.query(
         f"""
         SELECT a.application {binary} AS application,
-               SUM(CASE WHEN a.[schema] = 'v1' THEN a.alerts ELSE 0 END) AS v1,
-               SUM(CASE WHEN a.[schema] = 'v2' THEN a.alerts ELSE 0 END) AS v2,
-               SUM(a.rule_flagged_alerts + a.llm_flagged_alerts) AS flagged,
+               CAST(ROUND(SUM(CASE WHEN a.[schema] = 'v1' THEN a.alerts ELSE 0 END) * 1.0 / w.weeks, 0) AS BIGINT) AS v1,
+               CAST(ROUND(SUM(CASE WHEN a.[schema] = 'v2' THEN a.alerts ELSE 0 END) * 1.0 / w.weeks, 0) AS BIGINT) AS v2,
+               CAST(ROUND(SUM(a.rule_flagged_alerts + a.llm_flagged_alerts) * 1.0 / w.weeks, 0) AS BIGINT) AS flagged,
                COUNT(DISTINCT p.team_id) AS teams, MIN(p.team_id) AS team_id
         FROM portal_reviews AS p
         JOIN run_summaries AS s ON s.run_id = p.run_id AND s.scope_kind = 'team'
@@ -467,13 +472,16 @@ def compass_week_applications(
         CROSS APPLY OPENJSON(s.payload, '$.by_application') WITH (
             application NVARCHAR(4000), [schema] NVARCHAR(8), alerts BIGINT,
             rule_flagged_alerts BIGINT, llm_flagged_alerts BIGINT) AS a
-        WHERE p.window_start = :start
+        CROSS JOIN (SELECT COUNT(DISTINCT window_start) AS weeks FROM portal_reviews
+                    WHERE window_start >= :start AND window_start < :end) AS w
+        WHERE p.window_start >= :start AND p.window_start < :end
           AND (:any_department = 1 OR ISNULL(t.department, N'') = :department {binary})
           AND (:any_group = 1 OR ISNULL(t.team_group, N'') = :team_group {binary})
-        GROUP BY a.application {binary}
+        GROUP BY a.application {binary}, w.weeks
         """,
         {
             "start": start,
+            "end": end or start + timedelta(seconds=1),
             "any_department": int(department is None),
             "department": department or "",
             "any_group": int(group is None),
@@ -482,20 +490,27 @@ def compass_week_applications(
     )
 
 
-def compass_week_sources(db: Database, start: datetime) -> dict[str, tuple[int, int]]:
-    """Per team for one published week: (alerts from a Grafana rule, all alerts), counted in
-    SQL over the run's saved alert list. An alert is Grafana's when its provider says so or it
-    carries an alert rule link (product owner, 2026-12-09); the rest were sent directly."""
+def compass_week_sources(
+    db: Database, start: datetime, end: datetime | None = None
+) -> dict[str, tuple[int, int]]:
+    """Per team for the published weeks that start in [start, end) (one week when ``end`` is
+    None): (alerts from a Grafana rule, all alerts), counted in SQL over the runs' saved alert
+    lists and divided by the team's weeks there: a week's average. An alert is Grafana's when
+    its provider says so or it carries an alert rule link (product owner, 2026-12-09); the rest
+    were sent directly."""
     rows = db.query(
         """
-        SELECT p.team_id, COUNT(*) AS alerts,
-               SUM(CASE WHEN LOWER(LTRIM(RTRIM(l.provider))) = N'grafana'
-                          OR l.alert_rule_url <> N'' THEN 1 ELSE 0 END) AS grafana
+        -- rounded as the compass rounds a team's other averages
+        SELECT p.team_id, CAST(ROUND(COUNT(l.run_id) * 1.0 / COUNT(DISTINCT p.window_start), 0) AS BIGINT) AS alerts,
+               CAST(ROUND(SUM(CASE WHEN LOWER(LTRIM(RTRIM(l.provider))) = N'grafana'
+                          OR l.alert_rule_url <> N'' THEN 1 ELSE 0 END) * 1.0
+                 / COUNT(DISTINCT p.window_start), 0) AS BIGINT) AS grafana
         FROM portal_reviews AS p
-        JOIN run_alert_list AS l ON l.run_id = p.run_id
-        WHERE p.window_start = :start
+        -- LEFT: a published week with no listed alert still counts as one of the team's weeks
+        LEFT JOIN run_alert_list AS l ON l.run_id = p.run_id
+        WHERE p.window_start >= :start AND p.window_start < :end
         GROUP BY p.team_id
         """,
-        {"start": start},
+        {"start": start, "end": end or start + timedelta(seconds=1)},
     )
     return {str(r["team_id"]): (int(r["grafana"]), int(r["alerts"])) for r in rows}

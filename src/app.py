@@ -95,6 +95,7 @@ DecisionState = Annotated[str, Query(pattern="^(|" + "|".join(DECISION_STATES) +
 DecisionView = Annotated[str, Query(pattern="^(|needed|recorded)$")]
 TeamFilter = Annotated[str, Query(max_length=128)]
 CompassWeek = Annotated[str, Query(pattern=r"^(|\d{4}-\d{2}-\d{2})$")]
+CompassWindow = Annotated[str, Query(pattern="^(|" + "|".join(compass.WINDOWS) + ")$")]
 CompassReason = Annotated[str, Query(pattern="^(|R(?:[1-9]|10))$")]
 CompassNames = Annotated[str, Query(pattern="^(|hide)$")]
 CompassRows = Annotated[str, Query(pattern="^(|teams)$")]
@@ -319,10 +320,10 @@ def build_admin(settings: AdminSettings) -> FastAPI:
             overview = queries.team_overview(db)
         return HTMLResponse(pages.schedule_page(registry_teams(), overview, datetime.now(UTC)))
 
-    def load_compass(db: Database) -> compass.Compass:
+    def load_compass(db: Database, window: str = "") -> compass.Compass:
         return compass.build(
             {team_id: name for team_id, name, _ in registry_teams()},
-            queries.compass_weeks(db),
+            queries.compass_weeks(db, compass.HISTORY.get(window, compass.HISTORY["week"])),
             queries.compass_migrations(db),
             queries.compass_teams(db),
             queries.compass_links(db),
@@ -339,25 +340,24 @@ def build_admin(settings: AdminSettings) -> FastAPI:
         rows: CompassRows = "",
         department: CompassPlace = None,
         group: CompassPlace = None,
+        window: CompassWindow = "",
     ) -> HTMLResponse:
         """Migration progress of the company, a department or a group, from published weeks."""
         with database() as db:
-            model = load_compass(db)
+            model = compass.periods(load_compass(db, window), window)
             view = compass.choose(
-                model, week, reason, names == "hide", sort, rows, department, group
+                model, week, reason, names == "hide", sort, rows, department, group, window
             )
+            start, end = model.weeks[view.week] if model.weeks else (None, None)
+            end = None if view.window == "week" else end
             if view.department is not None and not compass.scope(model, view):
                 raise HTTPException(404, "No team is in this department or group.")
             applications = (
-                queries.compass_week_applications(
-                    db, model.weeks[view.week][0], view.department, view.group
-                )
-                if model.weeks and view.rows != "teams"
+                queries.compass_week_applications(db, start, view.department, view.group, end)
+                if start and view.rows != "teams"
                 else []
             )
-            sources = (
-                queries.compass_week_sources(db, model.weeks[view.week][0]) if model.weeks else {}
-            )
+            sources = queries.compass_week_sources(db, start, end) if start else {}
         now = datetime.now(UTC).replace(tzinfo=None)
         return HTMLResponse(compass.overview_page(model, view, applications, sources, now))
 
@@ -374,17 +374,30 @@ def build_admin(settings: AdminSettings) -> FastAPI:
         team_id: str,
         week: CompassWeek = "",
         reason: CompassReason = "",
+        window: CompassWindow = "",
     ) -> HTMLResponse:
         team = _team_id_from_path(team_id)
         with database() as db:
-            model = load_compass(db)
-            if team not in model.names:
+            weekly = load_compass(db, window)
+            if team not in weekly.names:
                 raise HTTPException(404, "This team is not registered.")
-            view = compass.choose(model, week, reason, False, "")
-            run_id = model.runs.get((team, model.weeks[view.week][0])) if model.weeks else None
-            applications = queries.compass_applications(db, run_id) if run_id else []
+            model = compass.periods(weekly, window)
+            view = compass.choose(model, week, reason, False, "", window=window)
+            start, end = model.weeks[view.week] if model.weeks else (None, None)
+            # the team's runs of the week or period: one primary-key read each, at most 13
+            run_ids = [
+                weekly.runs[(team, s)]
+                for s, _ in weekly.weeks
+                if start and end and start <= s < end and (team, s) in weekly.runs
+            ]
+            applications = compass.average_applications(
+                [row for run_id in run_ids for row in queries.compass_applications(db, run_id)],
+                max(1, len(run_ids)),
+            )
             sources = (
-                queries.compass_week_sources(db, model.weeks[view.week][0]) if model.weeks else {}
+                queries.compass_week_sources(db, start, None if view.window == "week" else end)
+                if start
+                else {}
             )
         now = datetime.now(UTC).replace(tzinfo=None)
         return HTMLResponse(compass.team_page(model, view, team, applications, sources, now))

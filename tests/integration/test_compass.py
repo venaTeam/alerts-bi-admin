@@ -146,6 +146,23 @@ def test_queries_read_the_published_week_and_the_migration_log(client: TestClien
                 {"run": RUN},
             )
         assert queries.compass_week_sources(db, START) == {TEAM: (3, 4)}  # a rule link is enough
+    # a month or a quarter: the team's two published weeks, one with no listed alert, give a
+    # week's average
+    earlier = "8" * 64
+    with connect(CONFIG.sql, DB) as db:
+        persist_run(
+            db,
+            PersistencePayload(
+                run=sample_run(
+                    run_id=earlier, run_at=START, window_start=START - WEEK, window_end=START
+                ),
+                findings=[],
+            ),
+        )
+        publish_run(db, earlier)
+        assert queries.compass_week_sources(db, START - WEEK, END) == {TEAM: (2, 2)}  # 1.5 is 2
+        averaged = queries.compass_week_applications(db, START - WEEK, None, None, END)
+        assert [(r["application"], r["v1"], r["v2"]) for r in averaged] == [("checkout-api", 1, 1)]
 
 
 def test_pages_render_from_sql(client: TestClient) -> None:
@@ -177,9 +194,11 @@ def test_pages_render_from_sql(client: TestClient) -> None:
 
 
 def test_cost_at_many_teams(client: TestClient) -> None:
-    """300 teams with 12 published weeks each and 60,000 logged migrations: the page reads
-    3,600 summary rows by primary key and one grouped pass of the log. No alert is read."""
-    teams, weeks = 300, 12
+    """300 teams with a year of published weeks each and 60,000 logged migrations. The week
+    window reads the newest 12 weeks (3,600 summary rows by primary key), the quarter window a
+    year (15,600 rows); each makes one grouped pass of the log. No alert is read but the listed
+    alerts of the week or quarter on screen."""
+    teams, weeks = 300, 52
     payload = json.dumps(build_facts(FINDINGS), separators=(",", ":"))
     runs = [
         sample_run(
@@ -248,9 +267,20 @@ def test_cost_at_many_teams(client: TestClient) -> None:
     began = perf_counter()
     busy = client.get(f"/compass?week={(START - 2 * WEEK).date()}")  # a week all 300 published
     full = perf_counter() - began
+    began = perf_counter()
+    quarter = client.get(f"/compass?window=quarter&week={(START - 2 * WEEK).date()}")
+    by_quarter = perf_counter() - began
+    began = perf_counter()
+    team_quarter = client.get("/compass/teams/load-0007?window=quarter")
+    one_quarter = perf_counter() - began
     print(
         f"\ncompass at {teams} teams x {weeks} weeks: overview {overview:.2f}s, "
-        f"a week of {teams} teams by application {full:.2f}s, team {one:.2f}s"
+        f"a week of {teams} teams by application {full:.2f}s, team {one:.2f}s, "
+        f"a quarter {by_quarter:.2f}s, a team's quarter {one_quarter:.2f}s"
+    )
+    assert quarter.status_code == 200 and team_quarter.status_code == 200
+    assert (
+        "a week on average in each quarter" in quarter.text and by_quarter < 5 and one_quarter < 5
     )
     assert page.status_code == 200 and team.status_code == 200
     assert busy.status_code == 200 and "300 teams" in busy.text and full < 5

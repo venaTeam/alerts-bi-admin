@@ -266,3 +266,75 @@ def test_tree_draws_every_team_under_its_department_and_group() -> None:
     assert "department=Infrastructure&amp;group=Network" in page and "/compass/teams/kafka" in page
     assert "2 teams · V2 share 2%" in page and "Stalled" in page and "Moving · LVL3" in page
     assert "style=" not in page
+
+
+def test_a_month_or_a_quarter_is_a_week_on_average_and_migrations_stay_totals() -> None:
+    weekly = model()
+    by_month = compass.periods(weekly, "month")
+    # weeks of 2 Nov to 30 Nov all start in November: one period, from the first start to the last end
+    assert by_month.weeks == ((FIRST, FIRST + 5 * WEEK),)
+    kafka = by_month.cells[("kafka", FIRST)]
+    assert kafka["v1"] == round((100 + 80 + 60 + 40 + 10) / 5) and kafka["teams"] == 1
+    assert by_month.phases[("kafka", FIRST)] == "phase_1"
+    assert by_month.runs[("kafka", FIRST)] == "kafka-4"  # the newest week's run
+    assert compass.total(by_month, 0)["v1"] == 58 + 200 + 300
+    assert (
+        compass._in_week(by_month, None, 0) == 3 + 2 + 5 + 4
+    )  # the month's migrations, all of them
+    assert compass.pace(by_month, ["kafka"], 0) == compass.pace(weekly, ["kafka"], 4)
+    assert compass.periods(weekly, "quarter").weeks == by_month.weeks
+    assert compass.periods(weekly, "week") is weekly
+
+    view = compass.choose(
+        by_month, (FIRST + 2 * WEEK).date().isoformat(), "", False, "", window="month"
+    )
+    assert (view.week, view.window) == (0, "month")
+    page = compass.overview_page(by_month, view, [], SOURCES, NOW)
+    assert "November 2026" in page and "a week on average in each month" in page
+    assert "Rules migrated per month" in page and "window=month" in page
+    assert '<option value="month" selected>Month</option>' in page
+
+
+def test_a_week_inside_a_period_opens_that_period_and_a_bad_window_is_a_week() -> None:
+    c = model()
+    assert (
+        compass.choose(c, (FIRST + WEEK + timedelta(days=3)).date().isoformat(), "", False, "").week
+        == 1
+    )
+    assert compass.choose(c, "", "", False, "", window="year").window == "week"
+
+
+def test_a_teams_applications_over_several_runs_are_a_weeks_average() -> None:
+    rows = [
+        {
+            "application": "kafka",
+            "schema": "v1",
+            "alerts": 10,
+            "rule_flagged_alerts": 2,
+            "llm_flagged_alerts": 0,
+        },
+        {
+            "application": "kafka",
+            "schema": "v1",
+            "alerts": 30,
+            "rule_flagged_alerts": 4,
+            "llm_flagged_alerts": 2,
+        },
+        {
+            "application": "kafka",
+            "schema": "v2",
+            "alerts": 8,
+            "rule_flagged_alerts": 0,
+            "llm_flagged_alerts": 0,
+        },
+    ]
+    averaged = {(r["application"], r["schema"]): r for r in compass.average_applications(rows, 2)}
+    assert (
+        averaged[("kafka", "v1")]["alerts"] == 20
+        and averaged[("kafka", "v1")]["rule_flagged_alerts"] == 3
+    )
+    assert averaged[("kafka", "v2")]["alerts"] == 4
+
+
+def test_an_average_rounds_half_up_as_sql_server_does() -> None:
+    assert (compass._half_up(1.5), compass._half_up(2.5), compass._half_up(2.49)) == (2, 3, 2)
