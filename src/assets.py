@@ -298,7 +298,19 @@ html,body{margin:0;min-height:100%;color-scheme:light}body{background:#f4f6f8}
 #abi-console svg.abi-bars{width:100%;height:auto;display:block}#abi-console svg.chart .bar.v1{fill:var(--v1)}#abi-console svg.chart .bar.v2{fill:var(--v2)}
 #abi-console svg.chart .bar.fix{fill:var(--abi-rule)}#abi-console svg.chart .bar.meets{fill:var(--good)}#abi-console svg.chart .bar.gaps{fill:#94600f}
 #abi-console svg.chart a:hover .bar,#abi-console svg.chart a:focus .bar{opacity:.75}
-#abi-console .abi-compass-moves a[aria-current]{font-weight:600;color:var(--abi-ink);text-decoration:none}
+#abi-console .abi-time{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:4px 0 12px}
+#abi-console .abi-time .abi-btn[aria-disabled]{color:var(--abi-muted);background:var(--abi-soft);cursor:default}
+#abi-console .abi-time-arrow{min-width:44px;padding:0}
+#abi-console .abi-time-pick>summary{cursor:pointer}#abi-console .abi-time-name{font-weight:600}#abi-console .abi-time-span{color:var(--abi-muted);font-weight:400}
+#abi-console .abi-time-pop{left:0;right:auto;width:600px;display:flex;flex-wrap:wrap;padding:0}
+#abi-console .abi-time-custom{flex:1 1 240px;display:flex;flex-direction:column;gap:10px;padding:16px;border-right:1px solid var(--abi-line)}
+#abi-console .abi-time-custom input{min-height:44px}
+#abi-console .abi-time-quick{flex:1 1 240px;padding:8px}#abi-console .abi-time-head{margin:0;font-weight:600}#abi-console .abi-time-quick .abi-time-head{padding:8px 12px 4px}
+#abi-console .abi-time-bars{display:inline-flex;align-items:center;border:1px solid var(--abi-line-strong);border-radius:10px;overflow:hidden;background:var(--abi-surface)}
+#abi-console .abi-time-label{padding:0 12px;color:var(--abi-muted);font-size:14px}
+#abi-console .abi-time-bars a{display:inline-flex;align-items:center;min-height:44px;padding:0 14px;border-left:1px solid var(--abi-line);color:var(--abi-ink);text-decoration:none}
+#abi-console .abi-time-bars a:hover{background:var(--abi-soft)}#abi-console .abi-time-bars a[aria-current=true]{background:var(--abi-accent-soft);font-weight:600}
+#abi-console .abi-time-filters{margin-bottom:12px}
 """
 
 __all__ = ["CONSOLE_CSS"]

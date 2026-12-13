@@ -21,7 +21,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from statistics import median
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from alerts_bi_shared.catalogs import CORE_RULE_IDS, V2_READINESS_RULE_IDS
 from alerts_bi_shared.phase import PHASE_LABELS
@@ -61,7 +61,7 @@ AUTO = ((45, "day"), (200, "week"))
 MAX_DAYS, MAX_BARS = 731, 120
 DEFAULT_DAYS = 30
 #: Quick ranges, each ending on the newest day with data.
-QUICK = (("7 days", 7), ("30 days", 30), ("90 days", 90), ("6 months", 182), ("Year", 365))
+QUICK = (("7 days", 7), ("30 days", 30), ("90 days", 90), ("6 months", 182), ("year", 365))
 #: In a range compass, index 1 is the range on screen and index 0 the same length before it.
 NOW = 1
 SORTS = ("share", "name", "phase", "migrated", "pace", "fix", "ready", "status", "alerts")
@@ -755,13 +755,102 @@ def _numbers(
     )
 
 
+def _quick(view: View) -> list[tuple[str, date, date]]:
+    """Quick ranges, Grafana's way: relative to the newest published day, held to the data."""
+    end = view.last + timedelta(days=1)
+    month = view.last.replace(day=1)
+    before = (month - timedelta(days=1)).replace(day=1)
+    quarter = month.replace(month=(month.month - 1) // 3 * 3 + 1)
+    previous = (quarter - timedelta(days=1)).replace(day=1)
+    previous = previous.replace(month=(previous.month - 1) // 3 * 3 + 1)
+    ranges = [(f"Last {name}", end - timedelta(days=n), end) for name, n in QUICK]
+    ranges += [
+        ("This month", month, end),
+        ("Last month", before, month),
+        ("This quarter", quarter, end),
+        ("Last quarter", previous, quarter),
+        ("All data", view.first, end),
+    ]
+    held = [(name, max(start, view.first), stop) for name, start, stop in ranges]
+    return [r for r in held if r[1] < r[2] and r[1] <= view.last]
+
+
+def _hidden(view: View, path: str, drop: Iterable[str]) -> str:
+    """The view's other choices as hidden fields, so a form changes only its own."""
+    return "".join(
+        f'<input type="hidden" name="{h(key)}" value="{h(value)}">'
+        for key, value in parse_qsl(urlsplit(_href(view, path)).query, keep_blank_values=True)
+        if key not in drop
+    )
+
+
 def _controls(view: View, path: str, names: bool) -> str:
-    intervals = (
-        f'<option value="">Auto ({view.interval if view.auto else "by length"})</option>'
-        + "".join(
-            f'<option value="{i}"{" selected" if not view.auto and i == view.interval else ""}>{i.capitalize()}</option>'
-            for i in INTERVALS
+    """The time picker as in Grafana or Kibana: arrows, the range button with its quick and
+    absolute ranges, zoom out and the bar size; the other filters sit apart from it."""
+    days = timedelta(days=view.days)
+    last = view.end - timedelta(days=1)
+    quick = _quick(view)
+    name = next(
+        (n for n, start, end in quick if (start, end) == (view.start, view.end)), "Custom range"
+    )
+
+    def move(label: str, glyph: str, span: tuple[date, date] | None) -> str:
+        inside = '<span class="abi-sr">' + label + "</span>" + glyph
+        if span is None:
+            return f'<span class="abi-btn abi-time-arrow" aria-disabled="true" title="{label}: no data">{inside}</span>'
+        return f'<a class="abi-btn abi-time-arrow" href="{h(_href(view, path, span=span))}" title="{label}">{inside}</a>'
+
+    left, right = (
+        '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>',
+        (
+            '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>'
+        ),
+    )
+    bounds = f'min="{view.first.isoformat()}" max="{view.last.isoformat()}"'
+    items = "".join(
+        f'<li><a href="{h(_href(view, path, span=(start, end)))}" aria-current="{str((start, end) == (view.start, view.end)).lower()}">'
+        f'<span class="abi-pop-week">{h(n)}</span><span class="abi-pop-state">{h(_range_name(start, end))}</span></a></li>'
+        for n, start, end in quick
+    )
+    picker = (
+        '<details class="abi-picker abi-time-pick">'
+        f'<summary aria-label="Time range: {h(name)}, {h(_range_name(view.start, view.end))}. Change it">'
+        f'{icon("schedule")}<span class="abi-time-name">{h(name)}</span>'
+        f'<span class="abi-time-span">{h(_range_name(view.start, view.end))}</span>{icon("down")}</summary>'
+        '<div class="abi-pop abi-time-pop">'
+        f'<form class="abi-time-custom" method="get" action="{h(path)}"><p class="abi-time-head">Absolute range</p>'
+        f'<div class="abi-field"><label for="compass-from">From</label><input type="date" id="compass-from" name="from" value="{view.start.isoformat()}" {bounds} required></div>'
+        f'<div class="abi-field"><label for="compass-to">To</label><input type="date" id="compass-to" name="to" value="{last.isoformat()}" {bounds} required></div>'
+        + _hidden(view, path, ("from", "to"))
+        + '<button type="submit" class="abi-btn primary">Apply range</button>'
+        f'<p class="abi-small abi-muted">Days are UTC. Data from {view.first.day} {view.first:%b %Y} to '
+        f"{view.last.day} {view.last:%b %Y}, the newest published run.</p></form>"
+        f'<div class="abi-time-quick"><p class="abi-time-head">Quick ranges</p><ul>{items}</ul></div>'
+        "</div></details>"
+    )
+    widen = view.start > view.first or last < view.last
+    bars = "".join(
+        f'<a href="{h(_href(view, path, interval=i))}" aria-current="{str(i == ("" if view.auto else view.interval)).lower()}">'
+        f"{h(text)}</a>"
+        for i, text in (
+            ("", f"Auto ({view.interval})" if view.auto else "Auto"),
+            *((i, i.capitalize()) for i in INTERVALS),
         )
+    )
+    bar = (
+        '<div class="abi-time" role="group" aria-label="Time range">'
+        + move(
+            "Earlier", left, (view.start - days, view.start) if view.start > view.first else None
+        )
+        + picker
+        + move("Later", right, (view.end, view.end + days) if last < view.last else None)
+        + (
+            f'<a class="abi-btn" href="{h(_href(view, path, span=(view.start - days // 2, view.end + days // 2)))}">Zoom out</a>'
+            if widen
+            else '<span class="abi-btn" aria-disabled="true">Zoom out</span>'
+        )
+        + f'<span class="abi-time-bars" role="group" aria-label="Bars"><span class="abi-time-label">Bars</span>{bars}</span>'
+        "</div>"
     )
     reasons = '<option value="">All reasons</option>' + "".join(
         f'<option value="{r}"{" selected" if r == view.reason else ""}>{r} {h(RULE_TEXT[r].title)}</option>'
@@ -774,51 +863,14 @@ def _controls(view: View, path: str, names: bool) -> str:
         if names
         else ""
     )
-    bounds = f'min="{view.first.isoformat()}" max="{view.last.isoformat()}"'
-    last = view.end - timedelta(days=1)
-    form = (
-        f'<form class="abi-filters" method="get" action="{h(path)}">'
-        f'<div class="abi-field"><label for="compass-from">From</label><input type="date" id="compass-from" name="from" value="{view.start.isoformat()}" {bounds}></div>'
-        f'<div class="abi-field"><label for="compass-to">To</label><input type="date" id="compass-to" name="to" value="{last.isoformat()}" {bounds}></div>'
-        f'<div class="abi-field"><label for="compass-interval">Bars</label><select id="compass-interval" name="interval">{intervals}</select></div>'
+    filters = (
+        f'<form class="abi-filters abi-time-filters" method="get" action="{h(path)}">'
         f'<div class="abi-field"><label for="compass-reason">Reason to fix</label><select id="compass-reason" name="reason">{reasons}</select></div>'
         f"{shown}"
-        + "".join(
-            f'<input type="hidden" name="{key}" value="{h(value)}">'
-            for key, value in (
-                ("sort", view.sort or None),
-                ("rows", view.rows or None),
-                ("department", view.department),
-                ("group", view.group),
-            )
-            if names and value is not None
-        )
+        + _hidden(view, path, ("reason", "names"))
         + '<button type="submit" class="abi-btn">Show</button></form>'
     )
-    days = timedelta(days=view.days)
-
-    def link(text: str, start: date, end: date) -> str:
-        current = start == view.start and end == view.end
-        return f'<a href="{h(_href(view, path, span=(start, end), interval=""))}"{" aria-current=true" if current else ""}>{h(text)}</a>'
-
-    moves = [
-        link("Earlier", view.start - days, view.start) if view.start > view.first else "",
-        link("Later", view.end, view.end + days) if last < view.last else "",
-        link("Zoom out", view.start - days // 2, view.end + days // 2)
-        if view.start > view.first or last < view.last
-        else "",
-    ]
-    end = view.last + timedelta(days=1)
-    quick = [link(name, end - timedelta(days=n), end) for name, n in QUICK]
-    return (
-        form
-        + '<p class="abi-small abi-compass-moves">'
-        + " · ".join(m for m in moves if m)
-        + (" · " if any(moves) else "")
-        + "Last "
-        + " · ".join(quick)
-        + f'<span class="abi-muted"> · Data from {view.first.day} {view.first:%b %Y} to {view.last.day} {view.last:%b %Y}, the newest published run.</span></p>'
-    )
+    return bar + filters
 
 
 def _spark(values: Sequence[float | None]) -> str:

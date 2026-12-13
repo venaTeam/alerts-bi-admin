@@ -279,7 +279,12 @@ def test_the_picker_moves_zooms_and_keeps_the_range_in_links() -> None:
     page = compass.overview_page(*model(view), view, [], SOURCES, NOW)
     assert 'name="from" value="2026-11-30" min="2026-11-02" max="2026-12-06"' in page
     assert 'name="to" value="2026-12-06"' in page
-    assert ">Earlier</a>" in page and ">Later</a>" not in page  # nothing after the data
+    # a Grafana-style picker: arrows, the range button, quick ranges, zoom out and bar size
+    assert 'title="Earlier"' in page and 'title="Later: no data"' in page  # nothing after
+    assert '<span class="abi-time-name">Last 7 days</span>' in page  # the newest 7 days
+    assert ">This month<" in page and ">All data<" in page and ">Apply range<" in page
+    assert ">Auto (day)</a>" in page and 'aria-current="true">Auto (day)' in page
+    assert "Zoom out</a>" in page
     assert "from=2026-11-23&amp;to=2026-11-29" in page  # earlier: the 7 days before
     assert "/compass/teams/storage?from=2026-11-30&amp;to=2026-12-06" in page
     assert "Data from 2 Nov 2026 to 6 Dec 2026" in page

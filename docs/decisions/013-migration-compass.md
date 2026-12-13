@@ -89,9 +89,13 @@ The same day the product owner asked for a dynamic time range, as in Grafana or 
 the runs are weekly but their data is daily. They reviewed a mock and said "go ahead" with its
 recommendations:
 
-- A range picker replaces the window: from and to dates, quick ranges (the last 7, 30 and 90
-  days, 6 months, a year), Earlier, Later and Zoom out, all held to the days published runs
-  cover. The default is the newest 30 days. The range is in the address (`from`, `to`,
+- A time picker as in Grafana or Kibana replaces the window: one button names the range
+  ("Last 30 days", or "Custom range") and opens an absolute from/to and quick ranges (the last
+  7, 30 and 90 days, 6 months, a year, this and last month and quarter, all data); arrows move
+  it Earlier or Later, Zoom out doubles it, and Bars is Auto, Day, Week or Month. Quick ranges
+  count back from the newest published day, and everything is held to the days published runs
+  cover. Reason and team names are a separate filter that keeps the range (product owner,
+  2026-12-13: the first picker "doesn't look like the mock and is confusing"). The default is the newest 30 days. The range is in the address (`from`, `to`,
   `interval`), so a link keeps it.
 - Bars of a day, a week (from Monday) or a month; "Auto" picks a day up to 45 days, a week up
   to 200 and a month beyond, and a longer bar takes over past 120 bars. A week's or month's bar
@@ -113,7 +117,7 @@ recommendations:
   of the view.
 - Cost, measured on SQL Server at 300 teams with a year of weeks and every day saved (218,400
   rows in each daily table) and 60,000 logged migrations: every page 1 to 3.2 s once SQL Server
-  has statistics on the rows; the first read after loading them took 4.1 to 4.8 s, so that one
+  has statistics on the rows; the first read right after loading them took 4.1 to 8.5 s, so that one
   is printed but not held to the 5 s limit
   (`tests/integration/test_compass.py::test_cost_at_many_teams`). Application averages stay
   unrounded, so an application under one alert a day shows "under 1", not 0. The daily rows are read by
