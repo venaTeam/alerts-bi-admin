@@ -83,6 +83,43 @@ and chose "average per week over a month or more than a month":
   (`tests/integration/test_compass.py::test_cost_at_many_teams`).
 - The tree page stays weekly.
 
+## Any range of days (product owner, 2026-12-13; replaces the window)
+
+The same day the product owner asked for a dynamic time range, as in Grafana or Kibana, since
+the runs are weekly but their data is daily. They reviewed a mock and said "go ahead" with its
+recommendations:
+
+- A range picker replaces the window: from and to dates, quick ranges (the last 7, 30 and 90
+  days, 6 months, a year), Earlier, Later and Zoom out, all held to the days published runs
+  cover. The default is the newest 30 days. The range is in the address (`from`, `to`,
+  `interval`), so a link keeps it.
+- Bars of a day, a week (from Monday) or a month; "Auto" picks a day up to 45 days, a week up
+  to 200 and a month beyond, and a longer bar takes over past 120 bars. A week's or month's bar
+  opens it as the range. A range is at most 731 days.
+- Every alert number is a day's average over the range: the distinct alerts that fired each
+  UTC day, from the daily rows each run saves (`daily_metrics`, `daily_rule_counts`,
+  `run_application_daily`), averaged over the days the team has data, summed over teams. An
+  alert that fires on several days counts on each. Each number compares with the range of the
+  same length just before.
+- By day: V1 and V2 alerts, alerts with a finding (a check, the model, or the model unsure;
+  each alert has one of these states, so they add up), each check's alerts, alerts hidden from
+  panels, V2 alerts missing impact or runbook, and alerts by application (there "failed a
+  check" is the checks only: the application rows keep no model verdict).
+- By week only, from each team's newest published week in the range, marked "newest week" on
+  the page: phase, junk, V2 alerts that meet the standard and V2 ready, and the V1 rules that
+  fired. Where alerts come from is a week's average over the weekly alert lists in the range.
+- Rules migrated stay exact totals. Pace is still rules a week over the last four weeks;
+  "stalled" now looks back from the range's end to the first published day, not to the start
+  of the view.
+- Cost, measured on SQL Server at 300 teams with a year of weeks and every day saved (218,400
+  rows in each daily table) and 60,000 logged migrations: every page 1 to 3.2 s once SQL Server
+  has statistics on the rows; the first read after loading them took 4.1 to 4.8 s, so that one
+  is printed but not held to the 5 s limit
+  (`tests/integration/test_compass.py::test_cost_at_many_teams`). Application averages stay
+  unrounded, so an application under one alert a day shows "under 1", not 0. The daily rows are read by
+  run id, the first column of their primary keys; no migration or index was added.
+- The tree page follows the range's newest week for phase and status.
+
 Left out, each needing its own decision: a weekly count of V1
 rules left, and a projected finish date (the weekly summary page already shows one).
 

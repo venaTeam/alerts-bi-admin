@@ -295,6 +295,10 @@ html,body{margin:0;min-height:100%;color-scheme:light}body{background:#f4f6f8}
 #abi-console svg.abi-tree .st-moving{fill:var(--v2)}#abi-console svg.abi-tree .st-done{fill:var(--good)}#abi-console svg.abi-tree .st-stalled{fill:#b97a12}
 #abi-console svg.abi-tree .st-not_started{fill:var(--abi-rule)}#abi-console svg.abi-tree .st-no_data,#abi-console svg.abi-tree .st-unpublished{fill:var(--abi-line-strong)}
 #abi-console .abi-compass-pie{display:flex;flex-wrap:wrap;gap:20px;align-items:center;margin-bottom:10px}
+#abi-console svg.abi-bars{width:100%;height:auto;display:block}#abi-console svg.chart .bar.v1{fill:var(--v1)}#abi-console svg.chart .bar.v2{fill:var(--v2)}
+#abi-console svg.chart .bar.fix{fill:var(--abi-rule)}#abi-console svg.chart .bar.meets{fill:var(--good)}#abi-console svg.chart .bar.gaps{fill:#94600f}
+#abi-console svg.chart a:hover .bar,#abi-console svg.chart a:focus .bar{opacity:.75}
+#abi-console .abi-compass-moves a[aria-current]{font-weight:600;color:var(--abi-ink);text-decoration:none}
 """
 
 __all__ = ["CONSOLE_CSS"]

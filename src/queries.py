@@ -7,7 +7,7 @@ views. Both use the application's SQL credential.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from alerts_bi_shared.db.connection import Database
@@ -17,14 +17,17 @@ __all__ = [
     "alerts_with_findings",
     "all_decisions",
     "backfill_calendar",
-    "compass_applications",
+    "compass_bounds",
+    "compass_days",
     "compass_links",
     "compass_migrations",
+    "compass_newest_weeks",
+    "compass_range_applications",
+    "compass_range_rules",
+    "compass_range_sources",
     "compass_requests",
+    "compass_rule_days",
     "compass_teams",
-    "compass_week_applications",
-    "compass_week_sources",
-    "compass_weeks",
     "decision_count",
     "decision_history",
     "first_run_end",
@@ -372,8 +375,9 @@ def finding_page(db: Database, run_id: str, key: str) -> int:
 
 # ------------------------------------------------------------------ migration compass
 #
-# Every query below is bounded by teams times weeks, or by the migration log. None reads
-# alerts: a week's numbers come from the one summary row its run saved (primary-key read).
+# Every query below is bounded by teams times days of the range, or by the migration log, and
+# reads only published runs. None reads alerts: a day's numbers come from the daily rows its run
+# saved, found by run id (the first column of their primary key).
 
 _COMPASS_SCHEMA = """
        CAST(JSON_VALUE(s.payload, '$.schemas.{v}.distinct_alerts') AS BIGINT) AS {v}_alerts,
@@ -386,20 +390,103 @@ _COMPASS_SCHEMA = """
 _MIGRATIONS = "N'clone', N'clone-and-delete', N'assistant', N'request'"
 
 
-def compass_weeks(db: Database, weeks: int = 12) -> list[dict[str, Any]]:
-    """One row per team and published week, for the newest ``weeks`` week starts."""
+#: A day's bar: the day, its week's Monday (1 Jan 1900 was a Monday), or its month's first day.
+_BUCKET = {
+    "day": "{c}",
+    "week": "DATEADD(day, -(DATEDIFF(day, '19000101', {c}) % 7), {c})",
+    "month": "DATEFROMPARTS(YEAR({c}), MONTH({c}), 1)",
+}
+#: The published runs whose window touches [:before, :end), and their daily rows in it.
+_IN_RANGE = """
+        FROM portal_reviews AS p
+        JOIN {table} AS d ON d.run_id = p.run_id
+        WHERE p.window_start < :end AND p.window_end > :before
+          AND d.snapshot_date >= :before AND d.snapshot_date < :end"""
+#: An alert with a finding that day: a check, the model, or the model unsure. A run gives each
+#: alert one of these states, so they add up without counting an alert twice.
+_FOUND = "d.flagged_by_rule_distinct + d.flagged_by_llm_distinct + d.needs_review"
+
+
+def compass_bounds(db: Database) -> tuple[date, date] | None:
+    """The first and the last day any published run covers."""
+    row = db.query_one(
+        "SELECT MIN(window_start) AS first, MAX(window_end) AS last FROM portal_reviews"
+    )
+    if not row or row["first"] is None:
+        return None
+    # a window ends at midnight, which is the next day's start
+    return row["first"].date(), (row["last"] - timedelta(microseconds=1)).date()
+
+
+def compass_days(
+    db: Database, before: date, start: date, end: date, interval: str
+) -> list[dict[str, Any]]:
+    """Per team, side and bar: distinct alerts summed over the days, and how many days the team
+    has. Side 0 is the range before [before, start), side 1 the range [start, end)."""
+    bucket = _BUCKET[interval].format(c="d.snapshot_date")
+    side = "CASE WHEN d.snapshot_date < :start THEN 0 ELSE 1 END"
     return db.query(
         f"""
-        SELECT p.team_id, p.run_id, p.window_start, p.window_end, p.phase_derived,
-               {_COMPASS_SCHEMA.format(v="v1")}{_COMPASS_SCHEMA.format(v="v2")}
-               (SELECT COUNT(DISTINCT x.rule_hash) FROM run_v1_rules AS x
-                 WHERE x.run_id = p.run_id) AS v1_rules_fired
-        FROM portal_reviews AS p
-        JOIN (SELECT DISTINCT TOP (:weeks) window_start FROM portal_reviews
-              ORDER BY window_start DESC) AS w ON w.window_start = p.window_start
-        JOIN run_summaries AS s ON s.run_id = p.run_id AND s.scope_kind = 'team'
+        SELECT p.team_id, {side} AS side, {bucket} AS bucket,
+               SUM(CASE WHEN d.alert_schema = 'v1' THEN d.distinct_alerts ELSE 0 END) AS v1,
+               SUM(CASE WHEN d.alert_schema = 'v2' THEN d.distinct_alerts ELSE 0 END) AS v2,
+               SUM(CASE WHEN d.alert_schema = 'v1' THEN {_FOUND} ELSE 0 END) AS v1_fix,
+               SUM(CASE WHEN d.alert_schema = 'v2' THEN {_FOUND} ELSE 0 END) AS v2_fix,
+               SUM(CASE WHEN d.alert_schema = 'v2' THEN d.phase2_gaps ELSE 0 END) AS gaps,
+               COUNT(DISTINCT d.snapshot_date) AS days
+        {_IN_RANGE.format(table="daily_metrics")}
+        GROUP BY p.team_id, {side}, {bucket}
         """,
-        {"weeks": weeks},
+        {"before": before, "start": start, "end": end},
+    )
+
+
+def compass_range_rules(db: Database, before: date, start: date, end: date) -> list[dict[str, Any]]:
+    """Per team, side, schema and check: alerts that failed it, summed over the days."""
+    side = "CASE WHEN d.snapshot_date < :start THEN 0 ELSE 1 END"
+    return db.query(
+        f"""
+        SELECT p.team_id, {side} AS side, d.alert_schema, d.rule_id,
+               SUM(d.distinct_count) AS alerts
+        {_IN_RANGE.format(table="daily_rule_counts")}
+        GROUP BY p.team_id, {side}, d.alert_schema, d.rule_id
+        """,
+        {"before": before, "start": start, "end": end},
+    )
+
+
+def compass_rule_days(
+    db: Database, rule_id: str, start: date, end: date, interval: str
+) -> list[dict[str, Any]]:
+    """Per team and bar of [start, end): alerts that failed one check, summed over the days."""
+    bucket = _BUCKET[interval].format(c="d.snapshot_date")
+    return db.query(
+        f"""
+        SELECT p.team_id, {bucket} AS bucket, SUM(d.distinct_count) AS alerts
+        {_IN_RANGE.format(table="daily_rule_counts")} AND d.rule_id = :rule_id
+        GROUP BY p.team_id, {bucket}
+        """,
+        {"before": start, "end": end, "rule_id": rule_id},
+    )
+
+
+def compass_newest_weeks(db: Database, start: date, end: date) -> list[dict[str, Any]]:
+    """Each team's newest published week that touches [start, end), from its saved summary:
+    what is counted by week only (phase, junk, readiness, the V1 rules that fired)."""
+    return db.query(
+        f"""
+        SELECT * FROM (
+            SELECT p.team_id, p.run_id, p.window_start, p.window_end, p.phase_derived,
+                   {_COMPASS_SCHEMA.format(v="v1")}{_COMPASS_SCHEMA.format(v="v2")}
+                   (SELECT COUNT(DISTINCT x.rule_hash) FROM run_v1_rules AS x
+                     WHERE x.run_id = p.run_id) AS v1_rules_fired,
+                   ROW_NUMBER() OVER (PARTITION BY p.team_id ORDER BY p.window_start DESC) AS n
+            FROM portal_reviews AS p
+            JOIN run_summaries AS s ON s.run_id = p.run_id AND s.scope_kind = 'team'
+            WHERE p.window_start < :end AND p.window_end > :start
+        ) AS w WHERE w.n = 1
+        """,
+        {"start": start, "end": end},
     )
 
 
@@ -437,65 +524,60 @@ def compass_requests(db: Database) -> list[dict[str, Any]]:
     )
 
 
-def compass_applications(db: Database, run_id: str) -> list[dict[str, Any]]:
-    """One run's saved per-application rows (application, schema, alerts, flagged alerts)."""
-    row = db.query_one(
-        "SELECT JSON_QUERY(payload, '$.by_application') AS apps FROM run_summaries "
-        "WHERE run_id = :run_id AND scope_kind = 'team'",
-        {"run_id": run_id},
-    )
-    return list(json.loads(row["apps"])) if row and row["apps"] else []
-
-
-def compass_week_applications(
+def compass_range_applications(
     db: Database,
-    start: datetime,
+    start: date,
+    end: date,
     department: str | None,
     group: str | None,
-    end: datetime | None = None,
+    team: str | None = None,
 ) -> list[dict[str, Any]]:
-    """One row per application for the published weeks that start in [start, end) (one week
-    when ``end`` is None), summed over the teams of a department and group (``None`` is any;
-    "" is the teams with none), from each run's saved per-application counts, and divided by
-    the number of those weeks: a week's average. Names compare exactly, as everywhere else."""
+    """One row per application over [start, end), summed over the teams of a department and
+    group (``None`` is any; "" is the teams with none), or over one team, from the daily rows
+    the runs saved, and divided by the days that have data: a day's average. "flagged" is
+    alerts that failed a check. Names compare exactly, as everywhere else."""
     binary = "COLLATE Latin1_General_100_BIN2"
     return db.query(
         f"""
-        SELECT a.application {binary} AS application,
-               CAST(ROUND(SUM(CASE WHEN a.[schema] = 'v1' THEN a.alerts ELSE 0 END) * 1.0 / w.weeks, 0) AS BIGINT) AS v1,
-               CAST(ROUND(SUM(CASE WHEN a.[schema] = 'v2' THEN a.alerts ELSE 0 END) * 1.0 / w.weeks, 0) AS BIGINT) AS v2,
-               CAST(ROUND(SUM(a.rule_flagged_alerts + a.llm_flagged_alerts) * 1.0 / w.weeks, 0) AS BIGINT) AS flagged,
+        SELECT d.application {binary} AS application,
+               -- unrounded: an application under one alert a day still shows that it fires
+               CAST(SUM(CASE WHEN d.alert_schema = 'v1' THEN d.distinct_alerts ELSE 0 END) AS FLOAT) / w.days AS v1,
+               CAST(SUM(CASE WHEN d.alert_schema = 'v2' THEN d.distinct_alerts ELSE 0 END) AS FLOAT) / w.days AS v2,
+               CAST(SUM(d.flagged_by_rule_distinct) AS FLOAT) / w.days AS flagged,
                COUNT(DISTINCT p.team_id) AS teams, MIN(p.team_id) AS team_id
         FROM portal_reviews AS p
-        JOIN run_summaries AS s ON s.run_id = p.run_id AND s.scope_kind = 'team'
+        JOIN run_application_daily AS d ON d.run_id = p.run_id
         LEFT JOIN teams AS t ON t.team_id = p.team_id
-        CROSS APPLY OPENJSON(s.payload, '$.by_application') WITH (
-            application NVARCHAR(4000), [schema] NVARCHAR(8), alerts BIGINT,
-            rule_flagged_alerts BIGINT, llm_flagged_alerts BIGINT) AS a
-        CROSS JOIN (SELECT COUNT(DISTINCT window_start) AS weeks FROM portal_reviews
-                    WHERE window_start >= :start AND window_start < :end) AS w
-        WHERE p.window_start >= :start AND p.window_start < :end
+        -- the days with data, of the one team when one is asked for
+        CROSS JOIN (SELECT COUNT(DISTINCT q.snapshot_date) AS days FROM portal_reviews AS r
+                    JOIN run_application_daily AS q ON q.run_id = r.run_id
+                    WHERE r.window_start < :end AND r.window_end > :before
+                      AND q.snapshot_date >= :before AND q.snapshot_date < :end
+                      AND (:any_team = 1 OR r.team_id = :team)) AS w
+        WHERE p.window_start < :end AND p.window_end > :before
+          AND d.snapshot_date >= :before AND d.snapshot_date < :end
           AND (:any_department = 1 OR ISNULL(t.department, N'') = :department {binary})
           AND (:any_group = 1 OR ISNULL(t.team_group, N'') = :team_group {binary})
-        GROUP BY a.application {binary}, w.weeks
+          AND (:any_team = 1 OR p.team_id = :team)
+        GROUP BY d.application {binary}, w.days
         """,
         {
-            "start": start,
-            "end": end or start + timedelta(seconds=1),
+            "before": start,
+            "end": end,
             "any_department": int(department is None),
             "department": department or "",
             "any_group": int(group is None),
             "team_group": group or "",
+            "any_team": int(team is None),
+            "team": team or "",
         },
     )
 
 
-def compass_week_sources(
-    db: Database, start: datetime, end: datetime | None = None
-) -> dict[str, tuple[int, int]]:
-    """Per team for the published weeks that start in [start, end) (one week when ``end`` is
-    None): (alerts from a Grafana rule, all alerts), counted in SQL over the runs' saved alert
-    lists and divided by the team's weeks there: a week's average. An alert is Grafana's when
+def compass_range_sources(db: Database, start: date, end: date) -> dict[str, tuple[int, int]]:
+    """Per team for the published weeks that touch [start, end): (alerts from a Grafana rule,
+    all alerts), counted in SQL over the runs' saved alert lists, which are kept by week only,
+    and divided by the team's weeks there: a week's average. An alert is Grafana's when
     its provider says so or it carries an alert rule link (product owner, 2026-12-09); the rest
     were sent directly."""
     rows = db.query(
@@ -508,9 +590,9 @@ def compass_week_sources(
         FROM portal_reviews AS p
         -- LEFT: a published week with no listed alert still counts as one of the team's weeks
         LEFT JOIN run_alert_list AS l ON l.run_id = p.run_id
-        WHERE p.window_start >= :start AND p.window_start < :end
+        WHERE p.window_start < :end AND p.window_end > :start
         GROUP BY p.team_id
         """,
-        {"start": start, "end": end or start + timedelta(seconds=1)},
+        {"start": start, "end": end},
     )
     return {str(r["team_id"]): (int(r["grafana"]), int(r["alerts"])) for r in rows}

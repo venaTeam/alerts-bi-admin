@@ -94,8 +94,9 @@ Show = Annotated[str, Query(pattern="^(all|attention)$")]
 DecisionState = Annotated[str, Query(pattern="^(|" + "|".join(DECISION_STATES) + ")$")]
 DecisionView = Annotated[str, Query(pattern="^(|needed|recorded)$")]
 TeamFilter = Annotated[str, Query(max_length=128)]
-CompassWeek = Annotated[str, Query(pattern=r"^(|\d{4}-\d{2}-\d{2})$")]
-CompassWindow = Annotated[str, Query(pattern="^(|" + "|".join(compass.WINDOWS) + ")$")]
+CompassFrom = Annotated[str, Query(alias="from", pattern=r"^(|\d{4}-\d{2}-\d{2})$")]
+CompassTo = Annotated[str, Query(pattern=r"^(|\d{4}-\d{2}-\d{2})$")]
+CompassInterval = Annotated[str, Query(pattern="^(|" + "|".join(compass.INTERVALS) + ")$")]
 CompassReason = Annotated[str, Query(pattern="^(|R(?:[1-9]|10))$")]
 CompassNames = Annotated[str, Query(pattern="^(|hide)$")]
 CompassRows = Annotated[str, Query(pattern="^(|teams)$")]
@@ -320,87 +321,111 @@ def build_admin(settings: AdminSettings) -> FastAPI:
             overview = queries.team_overview(db)
         return HTMLResponse(pages.schedule_page(registry_teams(), overview, datetime.now(UTC)))
 
-    def load_compass(db: Database, window: str = "") -> compass.Compass:
-        return compass.build(
+    def load_compass(
+        db: Database, since: str, until: str, interval: str, reason: str = "", **choice: Any
+    ) -> tuple[compass.Compass, compass.Compass, compass.View] | None:
+        """(the range and the one before it, the range's chart bars, the view) from the daily
+        rows of published runs; None before any week is published."""
+        bounds = queries.compass_bounds(db)
+        if bounds is None:
+            return None
+        view = compass.choose(*bounds, since, until, interval, reason, **choice)
+        base = compass.build(
             {team_id: name for team_id, name, _ in registry_teams()},
-            queries.compass_weeks(db, compass.HISTORY.get(window, compass.HISTORY["week"])),
+            [],
             queries.compass_migrations(db),
             queries.compass_teams(db),
             queries.compass_links(db),
             queries.compass_requests(db),
         )
+        span, chart = compass.ranged(
+            base,
+            view,
+            queries.compass_days(db, view.before, view.start, view.end, view.interval),
+            queries.compass_range_rules(db, view.before, view.start, view.end),
+            queries.compass_newest_weeks(db, view.start, view.end),
+            queries.compass_rule_days(db, reason, view.start, view.end, view.interval)
+            if reason
+            else [],
+        )
+        return span, chart, view
 
     @app.get("/compass", response_class=HTMLResponse)
     def compass_overview(
         request: Request,
-        week: CompassWeek = "",
+        since: CompassFrom = "",
+        to: CompassTo = "",
+        interval: CompassInterval = "",
         reason: CompassReason = "",
         names: CompassNames = "",
         sort: CompassSort = "",
         rows: CompassRows = "",
         department: CompassPlace = None,
         group: CompassPlace = None,
-        window: CompassWindow = "",
     ) -> HTMLResponse:
-        """Migration progress of the company, a department or a group, from published weeks."""
+        """Migration progress of the company, a department or a group, over any range of days."""
         with database() as db:
-            model = compass.periods(load_compass(db, window), window)
-            view = compass.choose(
-                model, week, reason, names == "hide", sort, rows, department, group, window
+            loaded = load_compass(
+                db,
+                since,
+                to,
+                interval,
+                reason,
+                hide=names == "hide",
+                sort=sort,
+                rows=rows,
+                department=department,
+                group=group,
             )
-            start, end = model.weeks[view.week] if model.weeks else (None, None)
-            end = None if view.window == "week" else end
-            if view.department is not None and not compass.scope(model, view):
+            if loaded is None:
+                return HTMLResponse(compass.empty_page())
+            span, chart, view = loaded
+            if view.department is not None and not compass.scope(span, view):
                 raise HTTPException(404, "No team is in this department or group.")
             applications = (
-                queries.compass_week_applications(db, start, view.department, view.group, end)
-                if start and view.rows != "teams"
+                queries.compass_range_applications(
+                    db, view.start, view.end, view.department, view.group
+                )
+                if view.rows != "teams"
                 else []
             )
-            sources = queries.compass_week_sources(db, start, end) if start else {}
+            sources = queries.compass_range_sources(db, view.start, view.end)
         now = datetime.now(UTC).replace(tzinfo=None)
-        return HTMLResponse(compass.overview_page(model, view, applications, sources, now))
+        return HTMLResponse(compass.overview_page(span, chart, view, applications, sources, now))
 
     @app.get("/compass/tree", response_class=HTMLResponse)
-    def compass_tree(request: Request, week: CompassWeek = "") -> HTMLResponse:
+    def compass_tree(request: Request, since: CompassFrom = "", to: CompassTo = "") -> HTMLResponse:
         """Every team under its department and group."""
         with database() as db:
-            model = load_compass(db)
-        return HTMLResponse(compass.tree_page(model, compass.choose(model, week, "", False, "")))
+            loaded = load_compass(db, since, to, "", hide=False, sort="")
+        if loaded is None:
+            return HTMLResponse(compass.empty_page())
+        span, _, view = loaded
+        return HTMLResponse(compass.tree_page(span, view))
 
     @app.get("/compass/teams/{team_id}", response_class=HTMLResponse)
     def compass_team(
         request: Request,
         team_id: str,
-        week: CompassWeek = "",
+        since: CompassFrom = "",
+        to: CompassTo = "",
+        interval: CompassInterval = "",
         reason: CompassReason = "",
-        window: CompassWindow = "",
     ) -> HTMLResponse:
         team = _team_id_from_path(team_id)
         with database() as db:
-            weekly = load_compass(db, window)
-            if team not in weekly.names:
+            loaded = load_compass(db, since, to, interval, reason, hide=False, sort="")
+            if loaded is None:
+                return HTMLResponse(compass.empty_page())
+            span, chart, view = loaded
+            if team not in span.names:
                 raise HTTPException(404, "This team is not registered.")
-            model = compass.periods(weekly, window)
-            view = compass.choose(model, week, reason, False, "", window=window)
-            start, end = model.weeks[view.week] if model.weeks else (None, None)
-            # the team's runs of the week or period: one primary-key read each, at most 13
-            run_ids = [
-                weekly.runs[(team, s)]
-                for s, _ in weekly.weeks
-                if start and end and start <= s < end and (team, s) in weekly.runs
-            ]
-            applications = compass.average_applications(
-                [row for run_id in run_ids for row in queries.compass_applications(db, run_id)],
-                max(1, len(run_ids)),
+            applications = queries.compass_range_applications(
+                db, view.start, view.end, None, None, team
             )
-            sources = (
-                queries.compass_week_sources(db, start, None if view.window == "week" else end)
-                if start
-                else {}
-            )
+            sources = queries.compass_range_sources(db, view.start, view.end)
         now = datetime.now(UTC).replace(tzinfo=None)
-        return HTMLResponse(compass.team_page(model, view, team, applications, sources, now))
+        return HTMLResponse(compass.team_page(span, chart, view, team, applications, sources, now))
 
     @app.get("/decisions", response_class=HTMLResponse)
     def decisions(

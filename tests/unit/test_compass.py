@@ -3,20 +3,25 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
+from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from typing import Any
 
 from src import compass
 
 WEEK = timedelta(days=7)
-FIRST = datetime(2026, 11, 2)
+DAY = timedelta(days=1)
+#: The data: five published weeks, 2 Nov to 6 Dec 2026, Monday to Sunday.
+FIRST, LAST = date(2026, 11, 2), date(2026, 12, 6)
 NOW = datetime(2026, 12, 9)
 
 
 def week(
     team: str, index: int, v1: int, v2: int, *, phase: str = "phase_1", **extra: Any
 ) -> dict[str, Any]:
-    start = FIRST + index * WEEK
+    """A published week's saved summary, as ``queries.compass_newest_weeks`` reads it."""
+    start = datetime(2026, 11, 2) + index * WEEK
     return {
         "team_id": team,
         "run_id": f"{team}-{index}",
@@ -37,6 +42,42 @@ def week(
     }
 
 
+WEEKS = [
+    *(week("kafka", i, 100 - 20 * i, 20 * i + 20) for i in range(4)),
+    week(
+        "kafka",
+        4,
+        10,
+        90,
+        v1_needs=6,
+        v2_needs=30,
+        v1_rules={"R1": [40, 4], "R2": [9, 3], "R5": [5, 2]},
+        v1_primary={"R1": 4, "R2": 2},
+        v2_rules={"R9": [0, 30]},
+        fired=7,
+    ),
+    *(week("storage", i, 200, 10, v1_rules={"R1": [0, 100]}) for i in range(5)),
+    *(week("network", i, 300, 0, phase="phase_0") for i in range(5)),
+]
+
+#: Each team's alerts on every day of week ``i``, and the checks they failed that day.
+DAYS: dict[str, Callable[[int], dict[str, int]]] = {
+    "kafka": lambda i: (
+        {"v1": 100 - 20 * i, "v2": 20 * i + 20}
+        if i < 4
+        else {"v1": 10, "v2": 90, "v1_fix": 6, "v2_fix": 30, "gaps": 30}
+    ),
+    "storage": lambda i: {"v1": 200, "v2": 10},
+    "network": lambda i: {"v1": 300, "v2": 0},
+}
+CHECKS: dict[str, Callable[[int], dict[tuple[str, str], int]]] = {
+    "kafka": lambda i: (
+        {} if i < 4 else {("v1", "R1"): 4, ("v1", "R2"): 3, ("v1", "R5"): 2, ("v2", "R9"): 30}
+    ),
+    "storage": lambda i: {("v1", "R1"): 100},
+}
+
+
 def team(
     team_id: str, level: str | None, department: str | None, group: str | None
 ) -> dict[str, Any]:
@@ -48,31 +89,14 @@ APPS = [
     {"application": "ceph", "v1": 200, "v2": 0, "flagged": 100, "teams": 1, "team_id": "storage"},
 ]
 
-#: team -> (alerts from a Grafana rule, all alerts) in the week on screen
+#: team -> (alerts from a Grafana rule, all alerts), a week on average
 SOURCES = {"kafka": (80, 100), "storage": (0, 210), "network": (300, 300)}
 
 
-def model() -> compass.Compass:
-    weeks = [
-        *(week("kafka", i, 100 - 20 * i, 20 * i + 20) for i in range(4)),
-        week(
-            "kafka",
-            4,
-            10,
-            90,
-            v1_needs=6,
-            v2_needs=30,
-            v1_rules={"R1": [40, 4], "R2": [9, 3], "R5": [5, 2]},
-            v1_primary={"R1": 4, "R2": 2},
-            v2_rules={"R9": [0, 30]},
-            fired=7,
-        ),
-        *(week("storage", i, 200, 10, v1_rules={"R1": [0, 100]}) for i in range(5)),
-        *(week("network", i, 300, 0, phase="phase_0") for i in range(5)),
-    ]
+def base() -> compass.Compass:
     return compass.build(
         {"kafka": "Kafka", "storage": "Object Storage", "network": "Networking", "mail": "Mail"},
-        weeks,
+        [],
         [
             {"team_id": "kafka", "day": date(2026, 12, 1), "migrated": 5},
             {"team_id": "kafka", "day": date(2026, 11, 3), "migrated": 3},
@@ -97,8 +121,64 @@ def model() -> compass.Compass:
     )
 
 
+def choose(
+    since: str = "", until: str = "", interval: str = "", reason: str = "", **more: Any
+) -> compass.View:
+    choice = {"hide": False, "sort": "", **more}
+    return compass.choose(FIRST, LAST, since, until, interval, reason, **choice)
+
+
+def bucket(day: date, interval: str) -> date:
+    """A day's bar as the SQL groups it: the day, its Monday, or its month's first day."""
+    if interval == "week":
+        return day - timedelta(days=day.weekday())
+    return day.replace(day=1) if interval == "month" else day
+
+
+def model(view: compass.View) -> tuple[compass.Compass, compass.Compass]:
+    """The view's two compasses from rows shaped as the compass queries return them."""
+    days: list[dict[str, Any]] = []
+    reason: list[dict[str, Any]] = []
+    checks: Counter[tuple[str, int, str, str]] = Counter()
+    day = max(view.before, FIRST)
+    while day < view.end and day <= LAST:
+        i, side = (day - FIRST).days // 7, int(day >= view.start)
+        for name, spec in DAYS.items():
+            got = spec(i)
+            days.append(
+                {"team_id": name, "side": side, "bucket": bucket(day, view.interval), "days": 1}
+                | {k: got.get(k, 0) for k in ("v1", "v2", "v1_fix", "v2_fix", "gaps")}
+            )
+            for (schema, rule_id), n in (CHECKS[name](i) if name in CHECKS else {}).items():
+                checks[(name, side, schema, rule_id)] += n
+                if side and rule_id == view.reason:
+                    reason.append(
+                        {"team_id": name, "bucket": bucket(day, view.interval), "alerts": n}
+                    )
+        day += DAY
+    newest = {}
+    for row in WEEKS:  # oldest first, so each team keeps its newest week touching the range
+        if row["window_start"].date() < view.end and row["window_end"].date() > view.start:
+            newest[row["team_id"]] = row
+    return compass.ranged(
+        base(),
+        view,
+        days,
+        [
+            {"team_id": t, "side": side, "alert_schema": schema, "rule_id": r, "alerts": n}
+            for (t, side, schema, r), n in checks.items()
+        ],
+        list(newest.values()),
+        reason,
+    )
+
+
+def last_week(**more: Any) -> compass.View:
+    return choose("2026-11-30", "2026-12-06", **more)
+
+
 def test_a_week_is_counted_from_its_saved_summary() -> None:
-    cell = model().cells[("kafka", FIRST + 4 * WEEK)]
+    cell = compass.facts(WEEKS[4])
     assert (cell["v1"], cell["v2"], cell["fix"]) == (10, 90, 36)
     assert cell["meets"] == 60  # V2 alerts with nothing to fix
     assert (cell["junk"], cell["junk_R1"], cell["junk_R2"]) == (6, 4, 2)  # each junk alert once
@@ -107,28 +187,81 @@ def test_a_week_is_counted_from_its_saved_summary() -> None:
     assert (cell["R1"], cell["R5"], cell["R9"], cell["v1_rules"]) == (4, 2, 30, 7)
 
 
+def test_a_range_is_a_days_average_with_the_weekly_numbers_of_its_newest_week() -> None:
+    span, _ = model(last_week())
+    now, before = compass.total(span, compass.NOW), compass.total(span, 0)
+    assert (now["v1"], now["teams"], before["v1"]) == (510, 3, 40 + 200 + 300)
+    kafka = span.cells[("kafka", datetime(2026, 11, 30))]
+    # a day's average from the daily rows: the checks summed over 7 days, then divided by 7
+    assert (kafka["v1"], kafka["v2"], kafka["fix"], kafka["gaps"]) == (10, 90, 36, 30)
+    assert (kafka["R1"], kafka["hidden"], kafka["R9"]) == (4, 2, 30)
+    # only the newest week counts these
+    assert (kafka["junk"], kafka["meets"], kafka["v1_rules"], kafka["week_v2"]) == (6, 60, 7, 90)
+    assert span.phases[("kafka", datetime(2026, 11, 30))] == "phase_1"
+    assert span.runs[("kafka", datetime(2026, 11, 30))] == "kafka-4"
+
+
 def test_company_totals_pace_and_status() -> None:
-    c = model()
-    assert compass.total(c, 4)["v1"] == 510 and compass.total(c, 4)["teams"] == 3
-    assert compass._in_week(c, None, 4) == 9  # the old tool's team-less rows count here
-    assert compass._to_date(c, ["kafka"], 4) == 8
-    assert compass.pace(c, ["kafka"], 4) == 5 / 4
-    assert compass.status(c, "kafka", 4) == "moving"
-    assert compass.status(c, "storage", 4) == "stalled"  # V1 fires, nothing migrated in 4 weeks
-    assert compass.status(c, "storage", 2) == "moving"  # too few weeks in view to call it
-    assert compass.status(c, "network", 4) == "not_started"
-    assert compass.status(c, "mail", 4) == "unpublished"
+    span, _ = model(last_week())
+    assert compass._in_week(span, None, compass.NOW) == 9  # the team-less rows count here
+    assert compass._to_date(span, ["kafka"], compass.NOW) == 8
+    assert compass.pace(span, ["kafka"], compass.NOW) == 5 / 4
+    assert compass.status(span, "kafka", compass.NOW) == "moving"
+    assert compass.status(span, "storage", compass.NOW) == "stalled"  # none migrated in 4 weeks
+    assert compass.status(span, "network", compass.NOW) == "not_started"
+    assert compass.status(span, "mail", compass.NOW) == "unpublished"
+    early, _ = model(choose("2026-11-09", "2026-11-15"))
+    assert compass.status(early, "storage", compass.NOW) == "moving"  # too little data to call it
+
+
+def test_bars_are_days_weeks_or_months_and_average_their_days() -> None:
+    _, by_day = model(last_week())
+    assert len(by_day.weeks) == 7 and by_day.cells[("kafka", datetime(2026, 12, 6))]["v1"] == 10
+
+    view = choose("2026-11-04", "2026-12-06", "week")  # from a Wednesday
+    assert compass.bars(view)[:2] == (
+        (datetime(2026, 11, 4), datetime(2026, 11, 9)),  # the first week is cut by the range
+        (datetime(2026, 11, 9), datetime(2026, 11, 16)),
+    )
+    _, by_week = model(view)
+    assert by_week.cells[("kafka", datetime(2026, 11, 4))]["v1"] == 100
+    assert by_week.cells[("kafka", datetime(2026, 11, 9))]["v1"] == 80
+
+    _, by_month = model(choose("2026-11-02", "2026-12-06", "month"))
+    assert by_month.weeks == (
+        (datetime(2026, 11, 2), datetime(2026, 12, 1)),
+        (datetime(2026, 12, 1), datetime(2026, 12, 7)),
+    )
+    # 28 days at 100, 80, 60 and 40, and 30 Nov at 10: 1,970 over 29 days
+    assert compass.total(by_month, 0, ["kafka"])["v1"] == 68
+    assert compass._in_week(by_month, None, 0) == 3 + 2
+    assert compass._in_week(by_month, None, 1) == 9
+
+
+def test_a_range_stays_inside_the_data_and_picks_its_bars() -> None:
+    view = choose()
+    assert (view.start, view.end, view.days) == (date(2026, 11, 7), date(2026, 12, 7), 30)
+    assert (view.interval, view.auto, view.before) == ("day", True, date(2026, 10, 8))
+    assert choose("2020-01-01", "2030-01-01").start == FIRST  # held to the data
+    assert choose("2026-12-20", "").start == LAST  # a start after the data is its last day
+    assert choose("nonsense", "2026-11-10").start == FIRST  # 30 days back, held to the data
+    wide = compass.choose(date(2024, 1, 1), LAST, "2024-01-01", "", "day", "", False, "")
+    assert wide.days == compass.MAX_DAYS and wide.interval == "week"  # 731 days: too many bars
+    year = compass.choose(date(2026, 1, 1), LAST, "2026-01-01", "", "", "", False, "")
+    assert year.interval == "month" and year.auto
+    assert choose(department=None, group="Network").group is None  # no group alone
 
 
 def test_overview_page_shows_the_company_and_every_team() -> None:
-    c = model()
-    page = compass.overview_page(c, compass.choose(c, "", "", False, "", "teams"), [], SOURCES, NOW)
-    assert "3 of 4 teams have a published week" in page
-    assert "Old standard (V1)" in page and ">510</div>" in page
+    view = last_week(rows="teams")
+    page = compass.overview_page(*model(view), view, [], SOURCES, NOW)
+    assert "30 Nov to 6 Dec 2026: 3 of 4 teams have data in this range" in page
+    assert "Old standard (V1) alerts a day" in page and ">510</div>" in page
+    assert "30 fewer than the range before" in page
     # the graphs come first, then the numbers under their standard, then the departments
     order = [
-        "V1 alerts per week",
-        "Need fixing",
+        "Alerts a day, old (V1)",
+        "Have a finding",
         "New standard (V2)",
         "Meet the standard",
         "By department",
@@ -141,43 +274,41 @@ def test_overview_page_shows_the_company_and_every_team() -> None:
     assert "style=" not in page  # the console's CSP forbids inline styles
 
 
-def test_reason_week_and_hidden_names() -> None:
-    c = model()
-    view = compass.choose(c, "2026-11-09", "R1", True, "name")
-    assert view.week == 1
-    page = compass.overview_page(c, view, APPS, SOURCES, NOW)
-    assert "Alerts that need fixing: Generic message" in page
+def test_the_picker_moves_zooms_and_keeps_the_range_in_links() -> None:
+    view = last_week()
+    page = compass.overview_page(*model(view), view, [], SOURCES, NOW)
+    assert 'name="from" value="2026-11-30" min="2026-11-02" max="2026-12-06"' in page
+    assert 'name="to" value="2026-12-06"' in page
+    assert ">Earlier</a>" in page and ">Later</a>" not in page  # nothing after the data
+    assert "from=2026-11-23&amp;to=2026-11-29" in page  # earlier: the 7 days before
+    assert "/compass/teams/storage?from=2026-11-30&amp;to=2026-12-06" in page
+    assert "Data from 2 Nov 2026 to 6 Dec 2026" in page
+    by_week = choose("2026-11-02", "2026-12-06", "week")
+    page = compass.overview_page(*model(by_week), by_week, [], SOURCES, NOW)
+    assert "from=2026-11-09&amp;to=2026-11-15" in page  # a week's bar zooms into it
+    assert "interval=week" in page and "Week of 9 Nov 2026" in page
+
+
+def test_reason_and_hidden_names() -> None:
+    view = last_week(reason="R1", hide=True, sort="name")
+    page = compass.overview_page(*model(view), view, APPS, SOURCES, NOW)
+    assert "Alerts that failed: Generic message, a day" in page
+    assert "Alerts 104" in page  # kafka 4 and storage 100 a day
     assert "Kafka" not in page and "Team 4" in page and "/compass/teams/" not in page
-    assert compass.choose(c, "2020-01-06", "", False, "").week == 4  # unknown week: the newest
 
 
 def test_team_page_compares_checks_with_the_median_team() -> None:
-    c = model()
-    apps = [
-        {
-            "application": "kafka",
-            "schema": "v1",
-            "alerts": 10,
-            "rule_flagged_alerts": 6,
-            "llm_flagged_alerts": 0,
-        },
-        {
-            "application": "kafka",
-            "schema": "v2",
-            "alerts": 90,
-            "rule_flagged_alerts": 0,
-            "llm_flagged_alerts": 0,
-        },
-    ]
-    page = compass.team_page(c, compass.choose(c, "", "", False, ""), "kafka", apps, SOURCES, NOW)
+    view = last_week()
+    apps = [{"application": "kafka", "v1": 10, "v2": 90, "flagged": 6}]
+    page = compass.team_page(*model(view), view, "kafka", apps, SOURCES, NOW)
     assert "LVL3" in page and "Consumer lag" in page and "asked by Mail" in page
     worse = page[page.index("Struggles with") : page.index("Every check")]
     assert "30% of alerts, median 0%" in RULE(worse, "R9")  # 30% of alerts against a median of 0%
     better = page[page.index("Does well") : page.index("Struggles with")]
     assert "No check is clearly different" in better  # R1 is 4% here and at the median team
-    assert "90%" in page and "style=" not in page
-    empty = compass.team_page(c, compass.choose(c, "", "", False, ""), "mail", [], SOURCES, NOW)
-    assert "No week is published for this team" in empty
+    assert "90%" in page and "style=" not in page and "Open the newest week" in page
+    empty = compass.team_page(*model(view), view, "mail", [], SOURCES, NOW)
+    assert "This team has no data from 30 Nov to 6 Dec 2026" in empty
 
 
 def RULE(text: str, rule_id: str) -> str:
@@ -186,71 +317,69 @@ def RULE(text: str, rule_id: str) -> str:
 
 
 def test_no_published_week_yet() -> None:
-    c = compass.build({"kafka": "Kafka"}, [], [], [], [], [])
-    assert "No week is published yet" in compass.overview_page(
-        c, compass.choose(c, "", "", False, ""), [], {}, NOW
-    )
+    assert "No week is published yet" in compass.empty_page()
 
 
 def test_departments_open_their_groups_and_teams() -> None:
-    c = model()
-    page = compass.overview_page(c, compass.choose(c, "", "", False, ""), APPS, SOURCES, NOW)
-    cards = page[page.index("By department") : page.index("Alerts that need fixing")]
+    view = last_week()
+    span, chart = model(view)
+    page = compass.overview_page(span, chart, view, APPS, SOURCES, NOW)
+    cards = page[page.index("By department") : page.index("Alerts with a finding, a day")]
     assert "department=Data+Platforms" in cards and "department=Infrastructure" in cards
     assert "No department set" in cards and 'department="' in cards  # Mail has none
     assert ">1 team<" in cards and "1 group, 2 teams" in cards
     assert "2 of 2 stalled or not started" in cards  # storage is stalled, network has not started
 
-    view = compass.choose(c, "", "", False, "", "teams", "Infrastructure")
-    assert compass.scope(c, view) == ["storage", "network"]
-    page = compass.overview_page(c, view, [], SOURCES, NOW)
+    view = last_week(rows="teams", department="Infrastructure")
+    assert compass.scope(span, view) == ["storage", "network"]
+    page = compass.overview_page(span, chart, view, [], SOURCES, NOW)
     assert "<h1>Infrastructure</h1>" in page and "Department, 2 teams." in page
     assert ">500</div>" in page and "Kafka" not in page  # its own teams only
     assert "By group" in page and "group=Network" in page and "No group set" in page
     assert "belong to no team folder" not in page  # the team-less rows are the company's
 
-    group = compass.choose(c, "", "", False, "", "teams", "Infrastructure", "Network")
-    assert compass.scope(c, group) == ["network"]
-    page = compass.overview_page(c, group, [], SOURCES, NOW)
+    group = last_week(rows="teams", department="Infrastructure", group="Network")
+    assert compass.scope(span, group) == ["network"]
+    page = compass.overview_page(span, chart, group, [], SOURCES, NOW)
     assert "<h1>Network</h1>" in page and "By group" not in page and "Object Storage" not in page
-    assert compass.choose(c, "", "", False, "", "", None, "Network").group is None  # no group alone
 
 
 def test_rows_are_applications_unless_teams_are_asked_for() -> None:
-    c = model()
-    page = compass.overview_page(c, compass.choose(c, "", "", False, ""), APPS, SOURCES, NOW)
+    view = last_week()
+    span, chart = model(view)
+    page = compass.overview_page(span, chart, view, APPS, SOURCES, NOW)
     table = page[page.index("Progress by application") :]
     assert "Progress by team" not in page and "rows=teams" in page
     assert table.index(">ceph<") < table.index(">kafka<")  # most alerts first
     assert "2 teams" in table and "Object Storage</a>" in table  # one team: a link to it
     assert "V1 only" in table and "V1 and V2" in table and ">90%<" in table and ">50%<" in table
-    by_share = compass.overview_page(
-        c, compass.choose(c, "", "", False, "share"), APPS, SOURCES, NOW
-    )
-    table = by_share[by_share.index("Progress by application") :]
+    by_share = last_week(sort="share")
+    page = compass.overview_page(span, chart, by_share, APPS, SOURCES, NOW)
+    table = page[page.index("Progress by application") :]
     assert table.index(">kafka<") < table.index(">ceph<")
-    hidden = compass.overview_page(c, compass.choose(c, "", "", True, ""), APPS, SOURCES, NOW)
+    hidden = compass.overview_page(span, chart, last_week(hide=True), APPS, SOURCES, NOW)
     assert "Object Storage" not in hidden and "/compass/teams/" not in hidden
 
 
 def test_where_alerts_come_from() -> None:
-    c = model()
-    page = compass.overview_page(c, compass.choose(c, "", "", False, ""), APPS, SOURCES, NOW)
+    view = last_week()
+    span, chart = model(view)
+    page = compass.overview_page(span, chart, view, APPS, SOURCES, NOW)
     pie = page[page.index("Where alerts come from") : page.index("Where teams are")]
-    assert "Grafana rules <strong>62%</strong>" in pie and "380 alerts" in pie  # 380 of 610
+    assert "Grafana rules <strong>62%</strong>" in pie and "380 alerts a week" in pie
     assert "Sent directly to the pipeline <strong>38%</strong>" in pie and "230 alerts" in pie
-    view = compass.choose(c, "", "", False, "", "", "Infrastructure")
+    infra = last_week(department="Infrastructure")
     assert "Grafana rules <strong>59%</strong>" in compass.overview_page(
-        c, view, APPS, SOURCES, NOW
+        span, chart, infra, APPS, SOURCES, NOW
     )
-    team = compass.team_page(c, compass.choose(c, "", "", False, ""), "kafka", [], SOURCES, NOW)
+    team = compass.team_page(span, chart, view, "kafka", [], SOURCES, NOW)
     assert "Grafana rules <strong>80%</strong>" in team
-    assert "No alert is listed" in compass.overview_page(c, view, APPS, {}, NOW)
+    assert "No alert is listed" in compass.overview_page(span, chart, infra, APPS, {}, NOW)
 
 
 def test_tree_draws_every_team_under_its_department_and_group() -> None:
-    c = model()
-    page = compass.tree_page(c, compass.choose(c, "", "", False, ""))
+    view = last_week()
+    page = compass.tree_page(model(view)[0], view)
     assert "3 of 4 teams have a department" in page
 
     def top(title: str) -> float:  # the y of the node's box
@@ -268,73 +397,13 @@ def test_tree_draws_every_team_under_its_department_and_group() -> None:
     assert "style=" not in page
 
 
-def test_a_month_or_a_quarter_is_a_week_on_average_and_migrations_stay_totals() -> None:
-    weekly = model()
-    by_month = compass.periods(weekly, "month")
-    # weeks of 2 Nov to 30 Nov all start in November: one period, from the first start to the last end
-    assert by_month.weeks == ((FIRST, FIRST + 5 * WEEK),)
-    kafka = by_month.cells[("kafka", FIRST)]
-    assert kafka["v1"] == round((100 + 80 + 60 + 40 + 10) / 5) and kafka["teams"] == 1
-    assert by_month.phases[("kafka", FIRST)] == "phase_1"
-    assert by_month.runs[("kafka", FIRST)] == "kafka-4"  # the newest week's run
-    assert compass.total(by_month, 0)["v1"] == 58 + 200 + 300
-    assert (
-        compass._in_week(by_month, None, 0) == 3 + 2 + 5 + 4
-    )  # the month's migrations, all of them
-    assert compass.pace(by_month, ["kafka"], 0) == compass.pace(weekly, ["kafka"], 4)
-    assert compass.periods(weekly, "quarter").weeks == by_month.weeks
-    assert compass.periods(weekly, "week") is weekly
-
-    view = compass.choose(
-        by_month, (FIRST + 2 * WEEK).date().isoformat(), "", False, "", window="month"
-    )
-    assert (view.week, view.window) == (0, "month")
-    page = compass.overview_page(by_month, view, [], SOURCES, NOW)
-    assert "November 2026" in page and "a week on average in each month" in page
-    assert "Rules migrated per month" in page and "window=month" in page
-    assert '<option value="month" selected>Month</option>' in page
-
-
-def test_a_week_inside_a_period_opens_that_period_and_a_bad_window_is_a_week() -> None:
-    c = model()
-    assert (
-        compass.choose(c, (FIRST + WEEK + timedelta(days=3)).date().isoformat(), "", False, "").week
-        == 1
-    )
-    assert compass.choose(c, "", "", False, "", window="year").window == "week"
-
-
-def test_a_teams_applications_over_several_runs_are_a_weeks_average() -> None:
-    rows = [
-        {
-            "application": "kafka",
-            "schema": "v1",
-            "alerts": 10,
-            "rule_flagged_alerts": 2,
-            "llm_flagged_alerts": 0,
-        },
-        {
-            "application": "kafka",
-            "schema": "v1",
-            "alerts": 30,
-            "rule_flagged_alerts": 4,
-            "llm_flagged_alerts": 2,
-        },
-        {
-            "application": "kafka",
-            "schema": "v2",
-            "alerts": 8,
-            "rule_flagged_alerts": 0,
-            "llm_flagged_alerts": 0,
-        },
-    ]
-    averaged = {(r["application"], r["schema"]): r for r in compass.average_applications(rows, 2)}
-    assert (
-        averaged[("kafka", "v1")]["alerts"] == 20
-        and averaged[("kafka", "v1")]["rule_flagged_alerts"] == 3
-    )
-    assert averaged[("kafka", "v2")]["alerts"] == 4
-
-
 def test_an_average_rounds_half_up_as_sql_server_does() -> None:
     assert (compass._half_up(1.5), compass._half_up(2.5), compass._half_up(2.49)) == (2, 3, 2)
+
+
+def test_an_application_under_one_alert_a_day_still_shows_it_fires() -> None:
+    view = last_week()
+    rare = {"application": "rare", "v1": 0.2, "v2": 0.0, "flagged": 0.1, "teams": 1}
+    page = compass.overview_page(*model(view), view, [{**rare, "team_id": "kafka"}], SOURCES, NOW)
+    row = page[page.index(">rare<") :]
+    assert ">V1 only<" in row and ">under 1<" in row and ">50%<" in row  # half failed a check
